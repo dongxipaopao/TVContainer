@@ -99,7 +99,7 @@ targets:
       path: build/TVContainerTopShelf-Info.plist
       properties:
         CFBundleDisplayName: TVContainer Top Shelf
-        CFBundleShortVersionString: '1.0.7'
+        CFBundleShortVersionString: '1.0.8'
         CFBundleVersion: '15'
         TVTopShelfAppGroup: $(TV_TOP_SHELF_APP_GROUP)
         NSExtension:
