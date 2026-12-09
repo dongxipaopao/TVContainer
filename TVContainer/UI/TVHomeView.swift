@@ -11,9 +11,10 @@ struct TVHomeView: View {
         TabView(selection: $selectedTab) {
             TVAppsView(showProjects: $showProjects).tabItem { Label("Apps", systemImage: "square.grid.2x2") }.tag(0)
             TVInstallView(url: $installURL).tabItem { Label("Install from URL", systemImage: "arrow.down.circle") }.tag(1)
+            TVDropzoneView().tabItem { Label("Phone Upload", systemImage: "qrcode.viewfinder") }.tag(3)
             TVSettingsView().tabItem { Label("Settings", systemImage: "gearshape") }.tag(2)
 #if DEBUG
-            TVCrashLogsView().tabItem { Label("Logs", systemImage: "doc.text.magnifyingglass") }.tag(3)
+            TVCrashLogsView().tabItem { Label("Logs", systemImage: "doc.text.magnifyingglass") }.tag(4)
 #endif
         }
         .disabled(showProjects)
