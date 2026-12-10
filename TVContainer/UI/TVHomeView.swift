@@ -209,6 +209,16 @@ struct TVSettingsView: View {
     @State private var certificateURL = ""
     @State private var password = ""
     @State private var confirmRemove = false
+    private var versionText: String {
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String
+        let build = info?["CFBundleVersion"] as? String
+        switch (version, build) {
+        case let (v?, b?) where !v.isEmpty && !b.isEmpty: return "Version \(v) (\(b))"
+        case let (v?, _) where !v.isEmpty: return "Version \(v)"
+        default: return "Version unknown"
+        }
+    }
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -239,6 +249,9 @@ struct TVSettingsView: View {
                     }
                     TVSettingsGroup("Local Storage", icon: "internaldrive") {
                         Text("tvOS may purge cached apps and guest data when storage is low. Keep your original IPAs and back up important guest data outside Apple TV.").foregroundStyle(.secondary)
+                    }
+                    TVSettingsGroup("About", icon: "info.circle") {
+                        Text(versionText).foregroundStyle(.secondary)
                     }
                     Text("TVContainer · Standalone · tvOS 17+").font(.caption).foregroundStyle(.secondary)
                 }.padding(80).frame(maxWidth: 1400, alignment: .leading)
