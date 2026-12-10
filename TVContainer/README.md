@@ -137,3 +137,12 @@ the Play/Pause hold that opens the dock fires at exactly 2.0 seconds from
 press-down via a dedicated timer instead of UILongPressGestureRecognizer's
 later recognition, with instant presentation and asynchronous guest-icon
 loading so the dock is on screen when the hold fires.
+
+Since 1.0.22 the popup dock sizes itself like the iOS Dock: the bar hugs
+exactly the smaller of the visible-count setting and the actual item
+count on whichever edge it sits, so the shown items always fit whole
+(previously a horizontal bar measured its length with the tile height and
+cropped the last item in icon-only mode or with small icons), and only
+items beyond the setting scroll in with focus. Guest artwork now fills
+the whole dock tile like a tvOS home icon, with a focus border and
+shadow; the return/cancel symbol tiles stay centered glyphs.

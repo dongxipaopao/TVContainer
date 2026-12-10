@@ -212,20 +212,25 @@ static UIWindow *TVPresenterWindow(UIWindow *preferred) {
 @property (nonatomic, strong) UIImageView *iconView;
 @property (nonatomic, strong) UILabel *nameLabel;
 @property (nonatomic) BOOL showsName;
+@property (nonatomic) BOOL fillsIcon;
 @property (nonatomic) BOOL focusHighlighted;
-- (instancetype)initWithIcon:(UIImage *)icon name:(NSString *)name showsName:(BOOL)showsName;
+- (instancetype)initWithIcon:(UIImage *)icon name:(NSString *)name
+                   showsName:(BOOL)showsName fillsIcon:(BOOL)fillsIcon;
+- (void)setGuestIcon:(UIImage *)icon;
 @end
 
 @implementation TVDockItem
-- (instancetype)initWithIcon:(UIImage *)icon name:(NSString *)name showsName:(BOOL)showsName {
+- (instancetype)initWithIcon:(UIImage *)icon name:(NSString *)name
+                   showsName:(BOOL)showsName fillsIcon:(BOOL)fillsIcon {
     if (!(self = [super initWithFrame:CGRectZero])) return nil;
     _showsName = showsName;
+    _fillsIcon = fillsIcon;
     self.accessibilityLabel = name;
     self.layer.cornerRadius = 18;
     self.backgroundColor = [UIColor.whiteColor colorWithAlphaComponent:0.08];
     _iconView = [[UIImageView alloc] initWithImage:icon];
     _iconView.contentMode = UIViewContentModeScaleAspectFit;
-    _iconView.layer.cornerRadius = 12;
+    _iconView.layer.cornerRadius = fillsIcon ? 18 : 12;
     _iconView.clipsToBounds = YES;
     _iconView.translatesAutoresizingMaskIntoConstraints = NO;
     [self addSubview:_iconView];
@@ -238,23 +243,56 @@ static UIWindow *TVPresenterWindow(UIWindow *preferred) {
     _nameLabel.hidden = !showsName;
     _nameLabel.translatesAutoresizingMaskIntoConstraints = NO;
     [self addSubview:_nameLabel];
-    [NSLayoutConstraint activateConstraints:@[
-        [_iconView.topAnchor constraintEqualToAnchor:self.topAnchor constant:8],
-        [_iconView.centerXAnchor constraintEqualToAnchor:self.centerXAnchor],
-        [_nameLabel.topAnchor constraintEqualToAnchor:_iconView.bottomAnchor constant:4],
-        [_nameLabel.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:4],
-        [_nameLabel.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-4],
-        [_nameLabel.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-6],
-    ]];
-    if (!showsName) {
-        [_iconView.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-8].active = YES;
+    NSMutableArray<NSLayoutConstraint *> *constraints = [NSMutableArray array];
+    if (showsName || !fillsIcon) {
+        [constraints addObjectsFromArray:@[
+            [_nameLabel.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:4],
+            [_nameLabel.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-4],
+            [_nameLabel.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-6],
+        ]];
     }
+    if (fillsIcon) {
+        // The guest artwork fills the whole focus frame; the name (when
+        // shown) sits in the strip below it inside the same tile.
+        [constraints addObjectsFromArray:@[
+            [_iconView.topAnchor constraintEqualToAnchor:self.topAnchor],
+            [_iconView.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
+            [_iconView.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
+        ]];
+        [constraints addObject:showsName
+            ? [_iconView.bottomAnchor constraintEqualToAnchor:_nameLabel.topAnchor constant:-4]
+            : [_iconView.bottomAnchor constraintEqualToAnchor:self.bottomAnchor]];
+    } else {
+        [constraints addObjectsFromArray:@[
+            [_iconView.topAnchor constraintEqualToAnchor:self.topAnchor constant:8],
+            [_iconView.centerXAnchor constraintEqualToAnchor:self.centerXAnchor],
+            [_nameLabel.topAnchor constraintEqualToAnchor:_iconView.bottomAnchor constant:4],
+        ]];
+        if (!showsName) {
+            [constraints addObject:
+                [_iconView.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-8]];
+        }
+    }
+    [NSLayoutConstraint activateConstraints:constraints];
     return self;
+}
+- (void)setGuestIcon:(UIImage *)icon {
+    if (!icon) return;
+    self.iconView.image = icon;
+    if (self.fillsIcon) self.iconView.contentMode = UIViewContentModeScaleAspectFill;
 }
 - (BOOL)canBecomeFocused { return YES; }
 - (void)applyAppearance {
     CGFloat alpha = self.highlighted ? 0.45 : self.focusHighlighted ? 0.28 : 0.08;
     self.backgroundColor = [UIColor.whiteColor colorWithAlphaComponent:alpha];
+    // A filled guest icon covers the tile background, so focus also gets
+    // a border and shadow, like the tvOS home screen.
+    self.layer.borderWidth = self.focusHighlighted ? 3 : 0;
+    self.layer.borderColor = [UIColor.whiteColor colorWithAlphaComponent:0.9].CGColor;
+    self.layer.shadowColor = UIColor.blackColor.CGColor;
+    self.layer.shadowOpacity = self.focusHighlighted ? 0.45 : 0;
+    self.layer.shadowRadius = 14;
+    self.layer.shadowOffset = CGSizeMake(0, 6);
 }
 - (void)didUpdateFocusInContext:(UIFocusUpdateContext *)context
        withAnimationCoordinator:(UIFocusAnimationCoordinator *)coordinator {
@@ -325,11 +363,27 @@ static UIWindow *TVPresenterWindow(UIWindow *preferred) {
     // Item cross-axis must fit icon + label; the bar-width setting adds
     // breathing room around that minimum.
     CGFloat labelHeight = showsName ? 32 : 0;
-    CGFloat itemCross = MAX(iconSide, 120) + 16;
-    CGFloat itemAlong = iconSide + labelHeight + 18;
+    CGFloat itemWidth = MAX(iconSide, 120) + 16;
+    CGFloat itemHeight = iconSide + labelHeight + 18;
     CGFloat spacing = 14;
+
+    NSMutableArray<NSDictionary *> *items = [self.targets mutableCopy];
+    [items addObject:@{@"name": @"返回 TVContainer", @"symbol": @"house.fill", @"action": @"return"}];
+    [items addObject:@{@"name": @"取消", @"symbol": @"xmark", @"action": @"cancel"}];
+
+    // iOS-dock sizing: the bar hugs exactly the items it shows — the
+    // smaller of the visible-count setting and the actual item count —
+    // along whichever axis the chosen edge runs. Along-axis length must
+    // use the item dimension on that axis (width for a horizontal bar,
+    // height for a vertical one); using the height for both cropped the
+    // last item whenever tiles were wider than tall (icon-only mode or
+    // small icons). Only a bar that would exceed the screen is capped,
+    // and only then do extra items scroll in with focus.
+    NSInteger shown = MIN(visible, (NSInteger)items.count);
+    CGFloat itemAlong = vertical ? itemHeight : itemWidth;
+    CGFloat itemCross = vertical ? itemWidth : itemHeight;
     CGFloat barCross = itemCross + padding * 2;
-    CGFloat barAlong = visible * itemAlong + (visible - 1) * spacing + padding * 2;
+    CGFloat barAlong = shown * itemAlong + (shown - 1) * spacing + padding * 2;
     CGSize screen = UIScreen.mainScreen.bounds.size;
     barAlong = MIN(barAlong, (vertical ? screen.height : screen.width) - 72);
 
@@ -353,9 +407,6 @@ static UIWindow *TVPresenterWindow(UIWindow *preferred) {
     stack.translatesAutoresizingMaskIntoConstraints = NO;
     [scroll addSubview:stack];
 
-    NSMutableArray<NSDictionary *> *items = [self.targets mutableCopy];
-    [items addObject:@{@"name": @"返回 TVContainer", @"symbol": @"house.fill", @"action": @"return"}];
-    [items addObject:@{@"name": @"取消", @"symbol": @"xmark", @"action": @"cancel"}];
     for (NSUInteger index = 0; index < items.count; index++) {
         NSDictionary *target = items[index];
         // Guest icons decode synchronously from the guest bundle; doing
@@ -364,13 +415,17 @@ static UIWindow *TVPresenterWindow(UIWindow *preferred) {
         // immediately and swap the real icon in off the main thread.
         UIImage *icon = [UIImage systemImageNamed:target[@"symbol"] ?: @"app.fill"
                            withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:iconSide * 0.55]];
-        TVDockItem *item = [[TVDockItem alloc] initWithIcon:icon name:target[@"name"] showsName:showsName];
+        BOOL isGuest = target[@"symbol"] == nil;
+        TVDockItem *item = [[TVDockItem alloc] initWithIcon:icon name:target[@"name"]
+                                                  showsName:showsName fillsIcon:isGuest];
         item.tintColor = UIColor.whiteColor;
         item.translatesAutoresizingMaskIntoConstraints = NO;
-        [item.widthAnchor constraintEqualToConstant:itemCross].active = YES;
-        [item.heightAnchor constraintEqualToConstant:itemAlong].active = YES;
-        [item.iconView.widthAnchor constraintEqualToConstant:iconSide].active = YES;
-        [item.iconView.heightAnchor constraintEqualToConstant:iconSide].active = YES;
+        [item.widthAnchor constraintEqualToConstant:itemWidth].active = YES;
+        [item.heightAnchor constraintEqualToConstant:itemHeight].active = YES;
+        if (!isGuest) {
+            [item.iconView.widthAnchor constraintEqualToConstant:iconSide].active = YES;
+            [item.iconView.heightAnchor constraintEqualToConstant:iconSide].active = YES;
+        }
         item.tag = (NSInteger)index;
         [item addTarget:self action:@selector(itemChosen:) forControlEvents:UIControlEventPrimaryActionTriggered];
         if (!target[@"symbol"]) {
@@ -381,7 +436,7 @@ static UIWindow *TVPresenterWindow(UIWindow *preferred) {
                 UIImage *guestIcon = TVGuestDockIcon(path, info);
                 if (!guestIcon) return;
                 dispatch_async(dispatch_get_main_queue(), ^{
-                    weakItem.iconView.image = guestIcon;
+                    [weakItem setGuestIcon:guestIcon];
                 });
             });
         }
@@ -413,7 +468,7 @@ static UIWindow *TVPresenterWindow(UIWindow *preferred) {
             : [bar.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-36]];
     } else {
         [constraints addObjectsFromArray:@[
-            [bar.heightAnchor constraintEqualToConstant:itemAlong + padding * 2],
+            [bar.heightAnchor constraintEqualToConstant:barCross],
             [bar.widthAnchor constraintEqualToConstant:barAlong],
             [bar.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
             [stack.heightAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.heightAnchor constant:-padding * 2],
