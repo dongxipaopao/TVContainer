@@ -35,8 +35,14 @@ The project generator exports its layered Apple TV icon and Top Shelf renditions
 App and certificate downloads display progress in B, KB, MB, GB, or larger units
 with fixed-width tabular counters. Known-length downloads keep the unit selected
 from the total size; servers without a content length show an indeterminate bar.
-The Apps page is an immersive home-screen style icon grid: selecting a tile
-launches it directly, and a long press offers Details and Delete.
+The Apps page replicates the tvOS Home Screen: 400×240 tiles in a
+four-column grid, the app name shown only on the focused tile, and selecting
+a tile launching it directly. Long-press offers Edit Home Screen first —
+tiles jiggle, a selected tile can be carried with the remote to reorder
+(press a direction twice to swap) or stacked onto another app to create a
+folder — and the app info item (exclamation-mark-in-circle) last. Ordering
+and folders persist in UserDefaults; folders can be renamed, opened,
+dissolved, and apps moved back out of them.
 
 ## Use
 
@@ -56,7 +62,7 @@ for the SideTVStore handshake and exact wire framing.
    The identity is validated and saved in the device Keychain.
 2. Open Install from URL and enter a direct download link to a decrypted tvOS IPA.
    ZIP downloads containing one IPA are also supported, including `.ipa.zip`.
-3. Select an app tile to launch it directly (long-press for Details/Delete).
+3. Select an app tile to launch it directly (long-press for Edit Home Screen, Delete, and App Info).
 4. Inside a guest, hold Play/Pause for two seconds to request a return to the library.
 
 Normal Back and Select presses stay with the guest's native tvOS focus engine.

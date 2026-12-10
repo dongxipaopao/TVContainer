@@ -44,18 +44,228 @@ struct TVHomeView: View {
     }
 }
 
-/// The Apps page is an immersive, tvOS home-screen style icon grid: no
-/// title, search field or extra buttons. The focused app's artwork becomes
-/// the blurred backdrop, selecting a tile launches it directly, and a long
-/// press keeps Details / Delete within reach.
+/// One slot on the Apps home screen: either a single guest app or a folder
+/// of guest apps. Persisted as JSON in UserDefaults so the user's ordering
+/// and folders survive relaunches and updates.
+struct TVHomeItem: Codable, Identifiable, Equatable {
+    var id: String
+    var isFolder: Bool
+    var name: String?
+    var appIDs: [String]?
+
+    static func app(_ id: String) -> TVHomeItem {
+        TVHomeItem(id: id, isFolder: false, name: nil, appIDs: nil)
+    }
+
+    static func folder(id: String, name: String, appIDs: [String]) -> TVHomeItem {
+        TVHomeItem(id: id, isFolder: true, name: name, appIDs: appIDs)
+    }
+}
+
+final class TVHomeLayoutStore: ObservableObject {
+    @Published private(set) var items: [TVHomeItem] = []
+    private let defaultsKey = "tvHome.layout.v1"
+
+    init() {
+        if let data = UserDefaults.standard.data(forKey: defaultsKey),
+           let decoded = try? JSONDecoder().decode([TVHomeItem].self, from: data) {
+            items = decoded
+        }
+    }
+
+    /// Drop apps that no longer exist, dissolve folders left with fewer
+    /// than two apps, de-duplicate, and append newly installed apps at the
+    /// end. Called whenever the installed-app list changes, which also
+    /// covers delete cleanup.
+    func reconcile(apps: [TVGuest]) {
+        let valid = Set(apps.map(\.id))
+        var seen = Set<String>()
+        var result: [TVHomeItem] = []
+        for item in items {
+            if item.isFolder {
+                let members = (item.appIDs ?? []).filter { valid.contains($0) && seen.insert($0).inserted }
+                if members.count >= 2 {
+                    result.append(.folder(id: item.id, name: item.name ?? "Folder", appIDs: members))
+                } else if let only = members.first {
+                    result.append(.app(only))
+                }
+            } else if valid.contains(item.id), seen.insert(item.id).inserted {
+                result.append(.app(item.id))
+            }
+        }
+        for app in apps where seen.insert(app.id).inserted {
+            result.append(.app(app.id))
+        }
+        if result != items {
+            items = result
+            save()
+        }
+    }
+
+    func swap(_ firstID: String, with secondID: String) {
+        guard let first = items.firstIndex(where: { $0.id == firstID }),
+              let second = items.firstIndex(where: { $0.id == secondID }),
+              first != second else { return }
+        items.swapAt(first, second)
+        save()
+    }
+
+    /// Stack a carried app onto another app (creating a folder at the
+    /// target's position) or into an existing folder. Returns the folder's
+    /// id, or nil when the carried item is itself a folder.
+    func stack(carriedID: String, onto targetID: String) -> String? {
+        guard let carried = items.first(where: { $0.id == carriedID }), !carried.isFolder,
+              let target = items.first(where: { $0.id == targetID }), carriedID != targetID else { return nil }
+        var next = items.filter { $0.id != carriedID }
+        guard let targetIndex = next.firstIndex(where: { $0.id == targetID }) else { return nil }
+        if target.isFolder {
+            var members = target.appIDs ?? []
+            if !members.contains(carriedID) { members.append(carriedID) }
+            next[targetIndex] = .folder(id: target.id, name: target.name ?? "Folder", appIDs: members)
+            items = next
+            save()
+            return target.id
+        }
+        let folderID = UUID().uuidString
+        next[targetIndex] = .folder(id: folderID, name: defaultFolderName(), appIDs: [targetID, carriedID])
+        items = next
+        save()
+        return folderID
+    }
+
+    func renameFolder(_ folderID: String, to name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let index = items.firstIndex(where: { $0.id == folderID && $0.isFolder }) else { return }
+        items[index].name = trimmed
+        save()
+    }
+
+    /// Replace a folder with its apps, in place and in order.
+    func dissolveFolder(_ folderID: String) {
+        guard let index = items.firstIndex(where: { $0.id == folderID && $0.isFolder }) else { return }
+        let members = items[index].appIDs ?? []
+        items.replaceSubrange(index...index, with: members.map { TVHomeItem.app($0) })
+        save()
+    }
+
+    /// Move one app out of a folder, placing it right after the folder. A
+    /// folder left with a single app dissolves into that app.
+    func moveOut(appID: String, from folderID: String) {
+        guard let index = items.firstIndex(where: { $0.id == folderID && $0.isFolder }) else { return }
+        var members = items[index].appIDs ?? []
+        guard members.contains(appID) else { return }
+        members.removeAll { $0 == appID }
+        var replacement: [TVHomeItem]
+        if members.count >= 2 {
+            replacement = [.folder(id: folderID, name: items[index].name ?? "Folder", appIDs: members), .app(appID)]
+        } else if let only = members.first {
+            replacement = [.app(only), .app(appID)]
+        } else {
+            replacement = [.app(appID)]
+        }
+        items.replaceSubrange(index...index, with: replacement)
+        save()
+    }
+
+    func removeApp(_ appID: String) {
+        var result: [TVHomeItem] = []
+        for item in items {
+            if item.isFolder {
+                let members = (item.appIDs ?? []).filter { $0 != appID }
+                if members.count >= 2 {
+                    result.append(.folder(id: item.id, name: item.name ?? "Folder", appIDs: members))
+                } else if let only = members.first {
+                    result.append(.app(only))
+                }
+            } else if item.id != appID {
+                result.append(item)
+            }
+        }
+        if result != items {
+            items = result
+            save()
+        }
+    }
+
+    private func defaultFolderName() -> String {
+        let existing = Set(items.filter(\.isFolder).compactMap(\.name))
+        if !existing.contains("Folder") { return "Folder" }
+        var number = 2
+        while existing.contains("Folder \(number)") { number += 1 }
+        return "Folder \(number)"
+    }
+
+    private func save() {
+        if let data = try? JSONEncoder().encode(items) {
+            UserDefaults.standard.set(data, forKey: defaultsKey)
+        }
+    }
+}
+
+/// The Apps page replicates the tvOS Home Screen: 400×240 tiles in a
+/// four-column grid, the name shown only on the focused tile, the focused
+/// app's artwork as the blurred backdrop, and a tap launching the app
+/// directly. Long-press offers Edit Home Screen first (jiggle, drag to
+/// reorder, stack onto another app to make a folder) and the app info
+/// item last.
 struct TVAppsView: View {
     @EnvironmentObject private var library: TVLibrary
+    @StateObject private var layout = TVHomeLayoutStore()
     @State private var pendingDeletion: TVGuest?
     @State private var detailApp: TVGuest?
     @FocusState private var focusedID: String?
-    private var focusedApp: TVGuest? {
-        library.apps.first { $0.id == focusedID } ?? library.apps.first
+    @State private var editing = false
+    @State private var carriedID: String?
+    @State private var stackCandidateID: String?
+    @State private var candidateDirection: MoveCommandDirection?
+    @State private var jiggle = false
+    @State private var openFolderID: String?
+    @FocusState private var folderFocusedID: String?
+    @State private var renamingFolderID: String?
+    @State private var detailFolderID: String?
+    @State private var renameText = ""
+    @FocusState private var renameFocused: Bool
+
+    private var appByID: [String: TVGuest] {
+        Dictionary(uniqueKeysWithValues: library.apps.map { ($0.id, $0) })
     }
+
+    private var focusedItem: TVHomeItem? {
+        layout.items.first { $0.id == focusedID } ?? layout.items.first
+    }
+
+    private var focusedApp: TVGuest? {
+        guard let item = focusedItem else { return library.apps.first }
+        if item.isFolder {
+            return (item.appIDs ?? []).compactMap { appByID[$0] }.first ?? library.apps.first
+        }
+        return appByID[item.id] ?? library.apps.first
+    }
+
+    private var detailFolder: TVHomeItem? {
+        guard let detailFolderID else { return nil }
+        return layout.items.first { $0.id == detailFolderID && $0.isFolder }
+    }
+
+    private var openFolder: TVHomeItem? {
+        guard let openFolderID else { return nil }
+        return layout.items.first { $0.id == openFolderID && $0.isFolder }
+    }
+
+    private var editHint: String {
+        if carriedID == nil {
+            return "Edit Home Screen — select an app to pick it up · Press Menu to finish"
+        }
+        if let candidateID = stackCandidateID,
+           let candidate = layout.items.first(where: { $0.id == candidateID }) {
+            return candidate.isFolder
+                ? "Select to add to the folder · Press the same direction again to swap places"
+                : "Select to create a folder · Press the same direction again to swap places"
+        }
+        return "Move with the remote · Select again to drop · Press Menu to finish"
+    }
+
     var body: some View {
         ZStack {
             backdrop
@@ -69,33 +279,381 @@ struct TVAppsView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
-                    TVAppFlowLayout(spacing: 56, rowSpacing: 64) {
-                        ForEach(library.apps) { app in
-                            Button { library.launch(app) } label: {
-                                TVGuestCard(app: app)
-                            }
-                            .buttonStyle(.card)
-                            .focused($focusedID, equals: app.id)
-                            .disabled(library.busy || library.launchingName != nil)
-                            .contextMenu {
-                                Button("Launch", systemImage: "play.fill") { library.launch(app) }
-                                    .disabled(library.busy)
-                                Button("Details", systemImage: "info.circle") { detailApp = app }
-                                Button("Delete App", systemImage: "trash", role: .destructive) { pendingDeletion = app }
-                                    .disabled(library.busy)
-                            }
+                    LazyVGrid(columns: Array(repeating: GridItem(.fixed(TVHomeTileMetrics.artworkWidth),
+                                                                 spacing: TVHomeTileMetrics.columnSpacing),
+                                              count: TVHomeTileMetrics.columns),
+                              spacing: TVHomeTileMetrics.rowSpacing) {
+                        ForEach(Array(layout.items.enumerated()), id: \.element.id) { index, item in
+                            tile(item, index: index)
                         }
                     }
-                    .padding(.horizontal, 96)
-                    .padding(.top, 72)
+                    .padding(.horizontal, 100)
+                    .padding(.top, 84)
                     .padding(.bottom, 96)
                 }
+                .disabled(openFolderID != nil || renamingFolderID != nil || detailFolderID != nil)
+            }
+            if editing {
+                VStack {
+                    Text(editHint)
+                        .font(.callout.weight(.semibold))
+                        .padding(.horizontal, 36)
+                        .padding(.vertical, 18)
+                        .background(.regularMaterial, in: Capsule())
+                    Spacer()
+                }
+                .padding(.top, 28)
+                .transition(.opacity)
+            }
+            if let folder = openFolder {
+                folderOverlay(folder)
+            }
+            if renamingFolderID != nil {
+                renameOverlay
+            }
+            if let folder = detailFolder {
+                folderInfoOverlay(folder)
             }
         }
-        .modifier(TVDeleteAppConfirmation(app: $pendingDeletion))
+        .animation(.easeInOut(duration: 0.25), value: editing)
+        .animation(.easeInOut(duration: 0.25), value: openFolderID)
+        .onAppear { layout.reconcile(apps: library.apps) }
+        .onChange(of: library.apps.map(\.id)) { _, _ in
+            layout.reconcile(apps: library.apps)
+            if openFolderID != nil, openFolder == nil { openFolderID = nil }
+            if let focusedID, !layout.items.contains(where: { $0.id == focusedID }) {
+                self.focusedID = layout.items.first?.id
+            }
+        }
+        .onChange(of: editing) { _, isEditing in
+            if isEditing {
+                jiggle = false
+                withAnimation(.easeInOut(duration: 0.13).repeatForever(autoreverses: true)) {
+                    jiggle = true
+                }
+            } else {
+                withAnimation(.easeOut(duration: 0.15)) { jiggle = false }
+            }
+        }
+        .onMoveCommand(perform: editing && carriedID != nil ? { handleMove($0) } : nil)
+        .onExitCommand(perform: editing || openFolderID != nil || renamingFolderID != nil || detailFolderID != nil ? { handleExit() } : nil)
+        .modifier(TVDeleteAppConfirmation(app: $pendingDeletion) { deleted in
+            layout.removeApp(deleted.id)
+            if openFolderID != nil, openFolder == nil { openFolderID = nil }
+        })
         .fullScreenCover(item: $detailApp) { app in
             TVAppDetailView(app: app)
         }
+    }
+
+    // MARK: - Tiles
+
+    @ViewBuilder
+    private func tile(_ item: TVHomeItem, index: Int) -> some View {
+        Button { handleTap(item) } label: {
+            Group {
+                if item.isFolder {
+                    TVFolderCard(name: item.name ?? "Folder",
+                                 apps: (item.appIDs ?? []).compactMap { appByID[$0] },
+                                 showName: focusedID == item.id || carriedID == item.id,
+                                 rotation: jiggleRotation(item: item, index: index),
+                                 lifted: carriedID == item.id,
+                                 stackTarget: stackCandidateID == item.id)
+                } else if let app = appByID[item.id] {
+                    TVGuestCard(app: app,
+                                showName: focusedID == item.id || carriedID == item.id,
+                                rotation: jiggleRotation(item: item, index: index),
+                                lifted: carriedID == item.id,
+                                stackTarget: stackCandidateID == item.id)
+                }
+            }
+            .overlay(alignment: .topTrailing) {
+                if stackCandidateID == item.id {
+                    Image(systemName: "folder.badge.plus")
+                        .font(.system(size: 44, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(14)
+                        .background(.blue.opacity(0.9), in: Circle())
+                        .offset(x: -18, y: 18)
+                }
+            }
+        }
+        .buttonStyle(.card)
+        .focused($focusedID, equals: item.id)
+        .disabled(library.busy || library.launchingName != nil)
+        .contextMenu { tileMenu(item) }
+    }
+
+    @ViewBuilder
+    private func tileMenu(_ item: TVHomeItem) -> some View {
+        if editing {
+            Button("Done Editing", systemImage: "checkmark") { endEditing() }
+            if item.isFolder {
+                Button("Rename Folder", systemImage: "pencil") { beginRename(item) }
+                Button("Dissolve Folder", systemImage: "rectangle.stack.badge.minus") {
+                    layout.dissolveFolder(item.id)
+                }
+            }
+        } else {
+            Button("Edit Home Screen", systemImage: "square.and.pencil") { startEditing(item) }
+            if item.isFolder {
+                Button("Open Folder", systemImage: "folder") { open(item) }
+                Button("Rename Folder", systemImage: "pencil") { beginRename(item) }
+                Button("Dissolve Folder", systemImage: "rectangle.stack.badge.minus") {
+                    layout.dissolveFolder(item.id)
+                }
+                Button("Folder Info", systemImage: "exclamationmark.circle") { detailFolderID = item.id }
+            } else if let app = appByID[item.id] {
+                Button("Launch", systemImage: "play.fill") { library.launch(app) }
+                    .disabled(library.busy)
+                Button("Delete App", systemImage: "trash", role: .destructive) { pendingDeletion = app }
+                    .disabled(library.busy)
+                Button("App Info", systemImage: "exclamationmark.circle") { detailApp = app }
+            }
+        }
+    }
+
+    private func jiggleRotation(item: TVHomeItem, index: Int) -> Double {
+        guard editing, carriedID != item.id else { return 0 }
+        return (jiggle ? 1.1 : -1.1) * (index % 2 == 0 ? 1 : -1)
+    }
+
+    // MARK: - Folder overlay
+
+    @ViewBuilder
+    private func folderOverlay(_ folder: TVHomeItem) -> some View {
+        let apps = (folder.appIDs ?? []).compactMap { appByID[$0] }
+        ZStack {
+            Color.black.opacity(0.55).ignoresSafeArea()
+            VStack(alignment: .leading, spacing: 36) {
+                HStack(spacing: 32) {
+                    Text(folder.name ?? "Folder").font(.title.bold())
+                    Spacer()
+                    Button("Rename", systemImage: "pencil") { beginRename(folder) }
+                    Button("Close", systemImage: "xmark") { openFolderID = nil }
+                }
+                ScrollView {
+                    LazyVGrid(columns: Array(repeating: GridItem(.fixed(TVHomeTileMetrics.artworkWidth),
+                                                                 spacing: TVHomeTileMetrics.columnSpacing),
+                                              count: 3),
+                              spacing: TVHomeTileMetrics.rowSpacing) {
+                        ForEach(apps) { app in
+                            Button { library.launch(app) } label: {
+                                TVGuestCard(app: app, showName: folderFocusedID == app.id)
+                            }
+                            .buttonStyle(.card)
+                            .focused($folderFocusedID, equals: app.id)
+                            .disabled(library.busy || library.launchingName != nil)
+                            .contextMenu {
+                                Button("Edit Home Screen", systemImage: "square.and.pencil") {
+                                    openFolderID = nil
+                                    startEditing(folder)
+                                }
+                                Button("Move Out of Folder", systemImage: "rectangle.portrait.and.arrow.right") {
+                                    layout.moveOut(appID: app.id, from: folder.id)
+                                    if openFolder == nil {
+                                        openFolderID = nil
+                                        focusedID = app.id
+                                    }
+                                }
+                                Button("Launch", systemImage: "play.fill") { library.launch(app) }
+                                    .disabled(library.busy)
+                                Button("Delete App", systemImage: "trash", role: .destructive) {
+                                    pendingDeletion = app
+                                }
+                                .disabled(library.busy)
+                                Button("App Info", systemImage: "exclamationmark.circle") { detailApp = app }
+                            }
+                        }
+                    }
+                    .padding(.vertical, 12)
+                }
+            }
+            .padding(56)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 36))
+            .padding(.horizontal, 110)
+            .padding(.vertical, 70)
+            .disabled(renamingFolderID != nil)
+        }
+        .transition(.opacity)
+    }
+
+    @ViewBuilder
+    private func folderInfoOverlay(_ folder: TVHomeItem) -> some View {
+        let apps = (folder.appIDs ?? []).compactMap { appByID[$0] }
+        ZStack {
+            Color.black.opacity(0.55).ignoresSafeArea()
+            VStack(alignment: .leading, spacing: 28) {
+                Label(folder.name ?? "Folder", systemImage: "folder").font(.title.bold())
+                Text("\(apps.count) apps").foregroundStyle(.secondary)
+                ForEach(apps) { app in
+                    Text("\(app.name) · \(app.version)").font(.headline)
+                }
+                HStack(spacing: 36) {
+                    Button("Open Folder", systemImage: "folder") {
+                        detailFolderID = nil
+                        open(folder)
+                    }
+                    Button("Rename Folder", systemImage: "pencil") {
+                        detailFolderID = nil
+                        beginRename(folder)
+                    }
+                    Button("Close", systemImage: "xmark") { detailFolderID = nil }
+                }
+            }
+            .padding(56)
+            .frame(maxWidth: 1100, alignment: .leading)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 36))
+            .padding(80)
+        }
+        .transition(.opacity)
+    }
+
+    private var renameOverlay: some View {
+        ZStack {
+            Color.black.opacity(0.55).ignoresSafeArea()
+            VStack(alignment: .leading, spacing: 32) {
+                Text("Rename Folder").font(.title2.bold())
+                TextField("Folder name", text: $renameText)
+                    .focused($renameFocused)
+                HStack(spacing: 36) {
+                    Button("Save") {
+                        if let renamingFolderID {
+                            layout.renameFolder(renamingFolderID, to: renameText)
+                        }
+                        renamingFolderID = nil
+                    }
+                    .disabled(renameText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Button("Cancel", role: .cancel) { renamingFolderID = nil }
+                }
+            }
+            .padding(56)
+            .frame(maxWidth: 1000, alignment: .leading)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 36))
+            .padding(80)
+        }
+        .transition(.opacity)
+        .onAppear { renameFocused = true }
+    }
+
+    // MARK: - Actions
+
+    private func handleTap(_ item: TVHomeItem) {
+        if editing {
+            editTap(item)
+            return
+        }
+        if item.isFolder {
+            open(item)
+        } else if let app = appByID[item.id] {
+            library.launch(app)
+        }
+    }
+
+    private func open(_ folder: TVHomeItem) {
+        openFolderID = folder.id
+        folderFocusedID = (folder.appIDs ?? []).first
+    }
+
+    private func startEditing(_ item: TVHomeItem) {
+        editing = true
+        carriedID = nil
+        stackCandidateID = nil
+        candidateDirection = nil
+        focusedID = item.id
+    }
+
+    private func endEditing() {
+        editing = false
+        carriedID = nil
+        stackCandidateID = nil
+        candidateDirection = nil
+    }
+
+    private func editTap(_ item: TVHomeItem) {
+        guard let carriedID else {
+            self.carriedID = item.id
+            focusedID = item.id
+            return
+        }
+        if carriedID == item.id {
+            self.carriedID = nil
+            stackCandidateID = nil
+            candidateDirection = nil
+            return
+        }
+        if let folderID = layout.stack(carriedID: carriedID, onto: item.id) {
+            self.carriedID = nil
+            stackCandidateID = nil
+            candidateDirection = nil
+            focusedID = folderID
+        } else {
+            // A carried folder cannot stack; dropping it on another tile
+            // swaps their places.
+            layout.swap(carriedID, with: item.id)
+            self.carriedID = nil
+            stackCandidateID = nil
+            candidateDirection = nil
+            focusedID = carriedID
+        }
+    }
+
+    /// Direction presses while carrying an item: the first press toward a
+    /// neighbour highlights it as a stack target (select creates/adds to a
+    /// folder), pressing the same direction again swaps places to reorder.
+    /// Carried folders swap immediately since they cannot stack.
+    private func handleMove(_ direction: MoveCommandDirection) {
+        guard editing, let carriedID,
+              let carriedIndex = layout.items.firstIndex(where: { $0.id == carriedID }) else { return }
+        if let candidateID = stackCandidateID {
+            if candidateDirection == direction {
+                layout.swap(carriedID, with: candidateID)
+                stackCandidateID = nil
+                candidateDirection = nil
+                focusedID = carriedID
+                return
+            }
+            stackCandidateID = nil
+            candidateDirection = nil
+            focusedID = carriedID
+        }
+        let columns = TVHomeTileMetrics.columns
+        let column = carriedIndex % columns
+        let neighborIndex: Int?
+        switch direction {
+        case .left: neighborIndex = column > 0 ? carriedIndex - 1 : nil
+        case .right: neighborIndex = column < columns - 1 && carriedIndex + 1 < layout.items.count ? carriedIndex + 1 : nil
+        case .up: neighborIndex = carriedIndex - columns >= 0 ? carriedIndex - columns : nil
+        case .down: neighborIndex = carriedIndex + columns < layout.items.count ? carriedIndex + columns : nil
+        @unknown default: neighborIndex = nil
+        }
+        guard let neighborIndex, layout.items.indices.contains(neighborIndex) else { return }
+        let neighbor = layout.items[neighborIndex]
+        if layout.items[carriedIndex].isFolder {
+            layout.swap(carriedID, with: neighbor.id)
+            focusedID = carriedID
+        } else {
+            stackCandidateID = neighbor.id
+            candidateDirection = direction
+            focusedID = neighbor.id
+        }
+    }
+
+    private func handleExit() {
+        if renamingFolderID != nil {
+            renamingFolderID = nil
+        } else if detailFolderID != nil {
+            detailFolderID = nil
+        } else if openFolderID != nil {
+            openFolderID = nil
+        } else if editing {
+            endEditing()
+        }
+    }
+
+    private func beginRename(_ folder: TVHomeItem) {
+        renameText = folder.name ?? "Folder"
+        renamingFolderID = folder.id
     }
 
     @ViewBuilder private var backdrop: some View {
@@ -125,9 +683,10 @@ struct TVAppDetailView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 32) {
             if let icon = app.icon {
-                Image(uiImage: icon).resizable().scaledToFit()
-                    .frame(width: 300, height: 300 / app.artworkAspectRatio)
-                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                Image(uiImage: icon).resizable().scaledToFill()
+                    .frame(width: TVHomeTileMetrics.artworkWidth, height: TVHomeTileMetrics.artworkHeight)
+                    .clipped()
+                    .clipShape(RoundedRectangle(cornerRadius: TVHomeTileMetrics.cornerRadius))
             } else {
                 Image(systemName: "app.fill").font(.system(size: 90)).foregroundStyle(.blue)
             }
@@ -145,20 +704,20 @@ struct TVAppDetailView: View {
         .padding(80).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .onAppear { launchFocused = true }
         .onPlayPauseCommand { library.launch(app) }
-        .modifier(TVDeleteAppConfirmation(app: $pendingDeletion) { dismiss() })
+        .modifier(TVDeleteAppConfirmation(app: $pendingDeletion) { _ in dismiss() })
     }
 }
 
 private struct TVDeleteAppConfirmation: ViewModifier {
     @EnvironmentObject private var library: TVLibrary
     @Binding var app: TVGuest?
-    var onDeleted: () -> Void = {}
+    var onDeleted: (TVGuest) -> Void = { _ in }
 
     func body(content: Content) -> some View {
         content.alert(app.map { "Delete \($0.name)?" } ?? "Delete app?", isPresented: Binding(
             get: { app != nil }, set: { if !$0 { app = nil } }), presenting: app) { guest in
             Button("Delete App and Data", role: .destructive) {
-                if library.remove(guest) { onDeleted() }
+                if library.remove(guest) { onDeleted(guest) }
             }
             Button("Cancel", role: .cancel) {}
         } message: { _ in Text("This removes the installed app and its local container.") }

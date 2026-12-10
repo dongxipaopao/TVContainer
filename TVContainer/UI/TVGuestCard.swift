@@ -1,40 +1,152 @@
 import SwiftUI
 
-/// A tvOS home-screen style tile: just the app artwork with its name
-/// underneath. The card button style supplies the focus lift and shadow.
+/// Metrics matching the tvOS Home Screen app tile. The artwork itself is
+/// exactly 400×240 pt (the 16:9 tvOS app-icon size); the name lives in a
+/// fixed-height strip underneath so revealing it on focus never shifts the
+/// grid.
+enum TVHomeTileMetrics {
+    static let artworkWidth: CGFloat = 400
+    static let artworkHeight: CGFloat = 240
+    static let cornerRadius: CGFloat = 20
+    static let columnSpacing: CGFloat = 40
+    static let rowSpacing: CGFloat = 44
+    static let columns = 4
+}
+
+/// A tvOS Home Screen style tile: 400×240 artwork with the app name shown
+/// only while the tile is focused (or lifted in edit mode). The card button
+/// style supplies the focus lift and shadow.
 struct TVGuestCard: View {
     let app: TVGuest
-
-    private var artworkWidth: CGFloat {
-        min(440, max(300, 240 * app.artworkAspectRatio))
-    }
+    var showName: Bool = false
+    var rotation: Double = 0
+    var lifted: Bool = false
+    var stackTarget: Bool = false
 
     var body: some View {
-        VStack(spacing: 18) {
-            Group {
-                if let icon = app.icon {
-                    Image(uiImage: icon).resizable().interpolation(.high).scaledToFit()
-                } else {
-                    ZStack {
-                        Rectangle().fill(.blue.gradient)
-                        Image(systemName: "app.dashed").font(.system(size: 80)).foregroundStyle(.white)
+        VStack(spacing: 14) {
+            TVTileArtwork(app: app)
+                .overlay {
+                    if stackTarget {
+                        RoundedRectangle(cornerRadius: TVHomeTileMetrics.cornerRadius)
+                            .strokeBorder(.white, lineWidth: 6)
                     }
                 }
-            }
-            .frame(width: artworkWidth, height: artworkWidth / app.artworkAspectRatio)
-            .clipShape(RoundedRectangle(cornerRadius: 24))
+                .shadow(color: .black.opacity(lifted ? 0.55 : 0.28),
+                        radius: lifted ? 28 : 14, y: lifted ? 16 : 8)
             Text(app.name)
-                .font(.headline)
+                .font(.headline.weight(.semibold))
                 .lineLimit(1)
-                .frame(width: artworkWidth)
+                .frame(width: TVHomeTileMetrics.artworkWidth, height: 34)
+                .opacity(showName ? 1 : 0)
+                .offset(y: showName ? 0 : 6)
         }
+        .rotationEffect(.degrees(rotation))
+        .scaleEffect(lifted ? 1.06 : 1)
+        .animation(.easeOut(duration: 0.18), value: showName)
+        .animation(.easeOut(duration: 0.18), value: lifted)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(app.name)
     }
 }
 
+/// The 400×240 artwork shared by app tiles and folder previews.
+struct TVTileArtwork: View {
+    let app: TVGuest
+
+    var body: some View {
+        Group {
+            if let icon = app.icon {
+                Image(uiImage: icon)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFill()
+            } else {
+                ZStack {
+                    Rectangle().fill(.blue.gradient)
+                    Image(systemName: "app.dashed")
+                        .font(.system(size: 80))
+                        .foregroundStyle(.white)
+                }
+            }
+        }
+        .frame(width: TVHomeTileMetrics.artworkWidth,
+               height: TVHomeTileMetrics.artworkHeight)
+        .clipped()
+        .clipShape(RoundedRectangle(cornerRadius: TVHomeTileMetrics.cornerRadius))
+    }
+}
+
+/// A folder tile in the same 400×240 footprint: a frosted tile holding a
+/// 3×2 preview of the contained apps' artwork, name shown only on focus.
+struct TVFolderCard: View {
+    let name: String
+    let apps: [TVGuest]
+    var showName: Bool = false
+    var rotation: Double = 0
+    var lifted: Bool = false
+    var stackTarget: Bool = false
+
+    var body: some View {
+        VStack(spacing: 14) {
+            ZStack {
+                RoundedRectangle(cornerRadius: TVHomeTileMetrics.cornerRadius)
+                    .fill(.white.opacity(0.16))
+                LazyVGrid(columns: Array(repeating: GridItem(.fixed(112), spacing: 12), count: 3),
+                          spacing: 12) {
+                    ForEach(Array(apps.prefix(6))) { app in
+                        Group {
+                            if let icon = app.icon {
+                                Image(uiImage: icon)
+                                    .resizable()
+                                    .interpolation(.high)
+                                    .scaledToFill()
+                            } else {
+                                ZStack {
+                                    Rectangle().fill(.blue.gradient)
+                                    Image(systemName: "app.dashed")
+                                        .font(.system(size: 28))
+                                        .foregroundStyle(.white)
+                                }
+                            }
+                        }
+                        .frame(width: 112, height: 67)
+                        .clipped()
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                    }
+                }
+                .padding(20)
+            }
+            .frame(width: TVHomeTileMetrics.artworkWidth,
+                   height: TVHomeTileMetrics.artworkHeight)
+            .overlay {
+                if stackTarget {
+                    RoundedRectangle(cornerRadius: TVHomeTileMetrics.cornerRadius)
+                        .strokeBorder(.white, lineWidth: 6)
+                }
+            }
+            .shadow(color: .black.opacity(lifted ? 0.55 : 0.28),
+                    radius: lifted ? 28 : 14, y: lifted ? 16 : 8)
+            Text(name)
+                .font(.headline.weight(.semibold))
+                .lineLimit(1)
+                .frame(width: TVHomeTileMetrics.artworkWidth, height: 34)
+                .opacity(showName ? 1 : 0)
+                .offset(y: showName ? 0 : 6)
+        }
+        .rotationEffect(.degrees(rotation))
+        .scaleEffect(lifted ? 1.06 : 1)
+        .animation(.easeOut(duration: 0.18), value: showName)
+        .animation(.easeOut(duration: 0.18), value: lifted)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(name), folder, \(apps.count) apps")
+    }
+}
+
 // Different icon shapes get different card widths. Wrap complete cards into
 // rows instead of stretching every card to an adaptive grid column's width.
+// Retained for the icon preview tests; the Apps grid itself now uses the
+// fixed tvOS Home Screen tile metrics above.
 struct TVAppFlowLayout: Layout {
     var spacing: CGFloat = 40
     var rowSpacing: CGFloat = 44
