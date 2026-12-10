@@ -187,6 +187,7 @@ struct TVInstallView: View {
     @Binding var url: String
     var body: some View {
         VStack(alignment: .leading, spacing: 32) {
+            TVWebDAVView()
             Label("Install from URL", systemImage: "arrow.down.circle").font(.largeTitle.bold())
             Text("Enter a direct download link to a decrypted tvOS IPA, or a ZIP containing one IPA.").foregroundStyle(.secondary)
             TextField("https://example.com/app.ipa", text: $url)
@@ -197,7 +198,6 @@ struct TVInstallView: View {
                 Label("Import a signing certificate in Settings before installing apps.", systemImage: "key").foregroundStyle(.orange)
             }
             TVOperationStatus()
-            TVWebDAVView()
             Spacer()
         }.padding(80).frame(maxWidth: 1400, maxHeight: .infinity, alignment: .topLeading)
     }
