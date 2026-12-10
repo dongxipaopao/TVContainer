@@ -129,3 +129,11 @@ Device validation checklist: import a valid/wrong-password P12, install a small
 decrypted tvOS test app, navigate every control with the remote, launch the guest,
 write and reload guest preferences, return with long Play/Pause, reject an iOS
 IPA, cancel a download, and remove a guest and its data.
+
+Since 1.0.21 the popup dock items handle the Select press themselves (a
+custom UIControl on tvOS does not turn Select into a primary action on its
+own, so the dock previously took focus but its buttons did nothing), and
+the Play/Pause hold that opens the dock fires at exactly 2.0 seconds from
+press-down via a dedicated timer instead of UILongPressGestureRecognizer's
+later recognition, with instant presentation and asynchronous guest-icon
+loading so the dock is on screen when the hold fires.

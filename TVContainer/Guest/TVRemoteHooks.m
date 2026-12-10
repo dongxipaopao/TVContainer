@@ -1,4 +1,5 @@
 #import <UIKit/UIKit.h>
+#import <UIKit/UIGestureRecognizerSubclass.h>
 #import <objc/runtime.h>
 #import "../../LiveContainer/LCSharedUtils.h"
 #import "../../LiveContainer/utils.h"
@@ -18,7 +19,54 @@
 
 @interface TVRemoteReturn ()
 @property (nonatomic, weak) UIViewController *activeDock;
-@property (nonatomic) NSTimeInterval lastLongPressAt;
+@property (nonatomic) NSTimeInterval lastLongPressEndedAt;
+@end
+
+// Hold-to-open must fire at exactly 2.0s after the Play/Pause press goes
+// down. UILongPressGestureRecognizer's own recognition on tvOS remote
+// presses lands noticeably later than minimumPressDuration, so this
+// subclass disables the superclass timer (huge minimumPressDuration) and
+// drives the state machine from its own timer started in pressesBegan.
+@interface TVHoldPressRecognizer : UILongPressGestureRecognizer
+@property (nonatomic, strong) NSTimer *holdTimer;
+@end
+
+@implementation TVHoldPressRecognizer
+- (void)pressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
+    BOOL playPause = NO;
+    for (UIPress *press in presses) playPause |= press.type == UIPressTypePlayPause;
+    if (!playPause) { [super pressesBegan:presses withEvent:event]; return; }
+    [self.holdTimer invalidate];
+    __weak typeof(self) weakSelf = self;
+    self.holdTimer = [NSTimer scheduledTimerWithTimeInterval:2.0 repeats:NO block:^(NSTimer *timer) {
+        if (weakSelf.state == UIGestureRecognizerStatePossible) {
+            weakSelf.state = UIGestureRecognizerStateBegan;
+        }
+    }];
+}
+- (void)pressesEnded:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
+    BOOL playPause = NO;
+    for (UIPress *press in presses) playPause |= press.type == UIPressTypePlayPause;
+    if (!playPause) { [super pressesEnded:presses withEvent:event]; return; }
+    [self.holdTimer invalidate];
+    self.holdTimer = nil;
+    self.state = self.state == UIGestureRecognizerStateBegan
+        ? UIGestureRecognizerStateEnded : UIGestureRecognizerStateFailed;
+}
+- (void)pressesCancelled:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
+    [self.holdTimer invalidate];
+    self.holdTimer = nil;
+    if (self.state == UIGestureRecognizerStateBegan) {
+        self.state = UIGestureRecognizerStateCancelled;
+    } else {
+        [super pressesCancelled:presses withEvent:event];
+    }
+}
+- (void)reset {
+    [super reset];
+    [self.holdTimer invalidate];
+    self.holdTimer = nil;
+}
 @end
 
 // Popup preferences, written by the Settings UI (UserDefaults.standard in
@@ -164,6 +212,7 @@ static UIWindow *TVPresenterWindow(UIWindow *preferred) {
 @property (nonatomic, strong) UIImageView *iconView;
 @property (nonatomic, strong) UILabel *nameLabel;
 @property (nonatomic) BOOL showsName;
+@property (nonatomic) BOOL focusHighlighted;
 - (instancetype)initWithIcon:(UIImage *)icon name:(NSString *)name showsName:(BOOL)showsName;
 @end
 
@@ -203,14 +252,48 @@ static UIWindow *TVPresenterWindow(UIWindow *preferred) {
     return self;
 }
 - (BOOL)canBecomeFocused { return YES; }
+- (void)applyAppearance {
+    CGFloat alpha = self.highlighted ? 0.45 : self.focusHighlighted ? 0.28 : 0.08;
+    self.backgroundColor = [UIColor.whiteColor colorWithAlphaComponent:alpha];
+}
 - (void)didUpdateFocusInContext:(UIFocusUpdateContext *)context
        withAnimationCoordinator:(UIFocusAnimationCoordinator *)coordinator {
     [super didUpdateFocusInContext:context withAnimationCoordinator:coordinator];
-    BOOL focused = context.nextFocusedView == self;
+    self.focusHighlighted = context.nextFocusedView == self;
+    BOOL focused = self.focusHighlighted;
     [coordinator addCoordinatedAnimations:^{
         self.transform = focused ? CGAffineTransformMakeScale(1.07, 1.07) : CGAffineTransformIdentity;
-        self.backgroundColor = [UIColor.whiteColor colorWithAlphaComponent:focused ? 0.28 : 0.08];
+        [self applyAppearance];
     } completion:nil];
+}
+// On tvOS only system controls (UIButton and friends) turn a Select press
+// into UIControlEventPrimaryActionTriggered automatically. A custom
+// UIControl subclass receives the press but must send the action itself;
+// without this the dock items took focus yet Select did nothing at all.
+// Select is consumed here so it never leaks into the guest; every other
+// press (Menu included) continues up the responder chain.
+- (BOOL)isSelectPress:(NSSet<UIPress *> *)presses {
+    for (UIPress *press in presses) if (press.type == UIPressTypeSelect) return YES;
+    return NO;
+}
+- (void)pressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
+    if (![self isSelectPress:presses]) { [super pressesBegan:presses withEvent:event]; return; }
+    self.highlighted = YES;
+    [self applyAppearance];
+}
+- (void)pressesEnded:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
+    if (![self isSelectPress:presses]) { [super pressesEnded:presses withEvent:event]; return; }
+    BOOL wasHighlighted = self.highlighted;
+    self.highlighted = NO;
+    [self applyAppearance];
+    if (wasHighlighted && self.isEnabled) {
+        [self sendActionsForControlEvents:UIControlEventPrimaryActionTriggered];
+    }
+}
+- (void)pressesCancelled:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
+    if (![self isSelectPress:presses]) { [super pressesCancelled:presses withEvent:event]; return; }
+    self.highlighted = NO;
+    [self applyAppearance];
 }
 @end
 
@@ -222,6 +305,7 @@ static UIWindow *TVPresenterWindow(UIWindow *preferred) {
 @property (nonatomic, copy) void (^onSwitch)(NSDictionary *target);
 @property (nonatomic, copy) void (^onReturn)(void);
 @property (nonatomic, strong) TVDockItem *firstItem;
+@property (nonatomic, weak) TVDockItem *focusedItem;
 @end
 
 @implementation TVPopupDockViewController
@@ -274,14 +358,12 @@ static UIWindow *TVPresenterWindow(UIWindow *preferred) {
     [items addObject:@{@"name": @"取消", @"symbol": @"xmark", @"action": @"cancel"}];
     for (NSUInteger index = 0; index < items.count; index++) {
         NSDictionary *target = items[index];
-        UIImage *icon = target[@"symbol"]
-            ? [UIImage systemImageNamed:target[@"symbol"]
-                      withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:iconSide * 0.55]]
-            : TVGuestDockIcon(target[@"path"], target[@"info"]);
-        if (!icon) {
-            icon = [UIImage systemImageNamed:@"app.fill"
+        // Guest icons decode synchronously from the guest bundle; doing
+        // that for every target before presenting made the dock appear
+        // well after the hold had already triggered. Show a placeholder
+        // immediately and swap the real icon in off the main thread.
+        UIImage *icon = [UIImage systemImageNamed:target[@"symbol"] ?: @"app.fill"
                            withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:iconSide * 0.55]];
-        }
         TVDockItem *item = [[TVDockItem alloc] initWithIcon:icon name:target[@"name"] showsName:showsName];
         item.tintColor = UIColor.whiteColor;
         item.translatesAutoresizingMaskIntoConstraints = NO;
@@ -291,6 +373,18 @@ static UIWindow *TVPresenterWindow(UIWindow *preferred) {
         [item.iconView.heightAnchor constraintEqualToConstant:iconSide].active = YES;
         item.tag = (NSInteger)index;
         [item addTarget:self action:@selector(itemChosen:) forControlEvents:UIControlEventPrimaryActionTriggered];
+        if (!target[@"symbol"]) {
+            NSString *path = target[@"path"];
+            NSDictionary *info = target[@"info"];
+            __weak TVDockItem *weakItem = item;
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                UIImage *guestIcon = TVGuestDockIcon(path, info);
+                if (!guestIcon) return;
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    weakItem.iconView.image = guestIcon;
+                });
+            });
+        }
         [stack addArrangedSubview:item];
         if (!self.firstItem) self.firstItem = item;
     }
@@ -337,6 +431,7 @@ static UIWindow *TVPresenterWindow(UIWindow *preferred) {
     NSMutableArray<NSDictionary *> *items = [self.targets mutableCopy];
     [items addObject:@{@"action": @"return"}];
     [items addObject:@{@"action": @"cancel"}];
+    if (item.tag < 0 || (NSUInteger)item.tag >= items.count) return;
     NSDictionary *target = items[item.tag];
     NSString *action = target[@"action"];
     if ([action isEqualToString:@"cancel"]) {
@@ -349,6 +444,13 @@ static UIWindow *TVPresenterWindow(UIWindow *preferred) {
         [self dismissViewControllerAnimated:NO completion:^{ if (onSwitch) onSwitch(target); }];
     }
 }
+- (void)didUpdateFocusInContext:(UIFocusUpdateContext *)context
+       withAnimationCoordinator:(UIFocusAnimationCoordinator *)coordinator {
+    [super didUpdateFocusInContext:context withAnimationCoordinator:coordinator];
+    if ([context.nextFocusedView isKindOfClass:TVDockItem.class]) {
+        self.focusedItem = (TVDockItem *)context.nextFocusedView;
+    }
+}
 - (void)pressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
     for (UIPress *press in presses) {
         if (press.type == UIPressTypeMenu) {
@@ -357,6 +459,17 @@ static UIWindow *TVPresenterWindow(UIWindow *preferred) {
         }
     }
     [super pressesBegan:presses withEvent:event];
+}
+// Fallback only: a focused dock item consumes Select itself, so this runs
+// solely if a Select press ever reaches the view controller unhandled.
+- (void)pressesEnded:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
+    for (UIPress *press in presses) {
+        if (press.type == UIPressTypeSelect && self.focusedItem) {
+            [self itemChosen:self.focusedItem];
+            return;
+        }
+    }
+    [super pressesEnded:presses withEvent:event];
 }
 @end
 
@@ -425,16 +538,20 @@ static void TVShowTransitionOverlay(NSString *name) {
 }
 - (void)toggleDock:(UIGestureRecognizer *)gesture {
     BOOL isLongPress = [gesture isKindOfClass:UILongPressGestureRecognizer.class];
-    if (isLongPress && gesture.state != UIGestureRecognizerStateBegan) return;
+    if (isLongPress && gesture.state != UIGestureRecognizerStateBegan) {
+        if (gesture.state == UIGestureRecognizerStateEnded ||
+            gesture.state == UIGestureRecognizerStateCancelled) {
+            self.lastLongPressEndedAt = NSDate.timeIntervalSinceReferenceDate;
+        }
+        return;
+    }
     NSString *trigger = TVPopupSettings()[@"trigger"];
     if (isLongPress && [trigger isEqualToString:@"single"]) return;
     if (!isLongPress) {
         if ([trigger isEqualToString:@"longPress"]) return;
         // A hold that already opened the dock must not re-toggle it as a
         // tap when the button is released.
-        if (NSDate.timeIntervalSinceReferenceDate - self.lastLongPressAt < 1.0) return;
-    } else {
-        self.lastLongPressAt = NSDate.timeIntervalSinceReferenceDate;
+        if (NSDate.timeIntervalSinceReferenceDate - self.lastLongPressEndedAt < 0.6) return;
     }
     UIWindow *gestureWindow = [gesture.view isKindOfClass:UIWindow.class] ? (UIWindow *)gesture.view : nil;
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -470,7 +587,9 @@ static void TVShowTransitionOverlay(NSString *name) {
             [weakSelf returnToLibraryDirectly];
         };
         self.activeDock = dock;
-        [presenter presentViewController:dock animated:YES completion:nil];
+        // No presentation animation: the dock must be on screen the
+        // moment the 2s hold fires, not a cross-dissolve later.
+        [presenter presentViewController:dock animated:NO completion:nil];
     });
 }
 @end
@@ -482,10 +601,12 @@ static void addReturnGesture(UIWindow *window) {
     // is fixed when the guest window appears, matching "settings apply
     // next time you enter a guest".
     NSString *trigger = TVPopupSettings()[@"trigger"];
-    UILongPressGestureRecognizer *hold = [[UILongPressGestureRecognizer alloc]
+    TVHoldPressRecognizer *hold = [[TVHoldPressRecognizer alloc]
         initWithTarget:TVRemoteReturn.shared action:@selector(toggleDock:)];
     hold.allowedPressTypes = @[@(UIPressTypePlayPause)];
-    hold.minimumPressDuration = 2;
+    // The subclass times the exact 2.0s itself; keep the superclass
+    // recognizer from ever recognizing on its own (later) schedule.
+    hold.minimumPressDuration = 3600;
     hold.cancelsTouchesInView = NO;
     [window addGestureRecognizer:hold];
     UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc]
