@@ -170,7 +170,7 @@ final class TVDropzoneServer {
             var headEnd: Range<Data.Index>?
             while headEnd == nil {
                 guard buffer.count <= Self.maximumHeadSize else {
-                    respond(connection, status: 431, reason: "Request Header Fields Too Large",
+                    await respond(connection, status: 431, reason: "Request Header Fields Too Large",
                             contentType: "text/plain; charset=utf-8", body: Data("Request head too large.".utf8))
                     return
                 }
@@ -183,14 +183,14 @@ final class TVDropzoneServer {
             // Bytes that arrived with the head are already body bytes.
             let bufferedBody = buffer.subdata(in: headEnd.upperBound..<buffer.count)
             guard let headText = String(data: headData, encoding: .utf8) else {
-                respond(connection, status: 400, reason: "Bad Request",
+                await respond(connection, status: 400, reason: "Bad Request",
                         contentType: "text/plain; charset=utf-8", body: Data("Malformed request.".utf8))
                 return
             }
             let lines = headText.components(separatedBy: "\r\n")
             let requestLine = (lines.first ?? "").split(separator: " ")
             guard requestLine.count >= 2 else {
-                respond(connection, status: 400, reason: "Bad Request",
+                await respond(connection, status: 400, reason: "Bad Request",
                         contentType: "text/plain; charset=utf-8", body: Data("Malformed request line.".utf8))
                 return
             }
@@ -206,21 +206,21 @@ final class TVDropzoneServer {
             }
             switch (method, path) {
             case ("GET", "/"):
-                respond(connection, status: 200, reason: "OK",
+                await respond(connection, status: 200, reason: "OK",
                         contentType: "text/html; charset=utf-8", body: Data(Self.uploadPage.utf8))
             case ("GET", "/status"):
                 let status = statusProvider?() ?? (phase: "waiting", detail: "")
                 let object: [String: String] = ["phase": status.phase, "detail": status.detail]
                 let data = (try? JSONSerialization.data(withJSONObject: object)) ?? Data("{}".utf8)
-                respond(connection, status: 200, reason: "OK",
+                await respond(connection, status: 200, reason: "OK",
                         contentType: "application/json", body: data)
             case ("POST", "/upload"):
                 await handleUpload(connection, headers: headers, bufferedBody: bufferedBody)
             case (_, "/"), (_, "/status"), (_, "/upload"):
-                respond(connection, status: 405, reason: "Method Not Allowed",
+                await respond(connection, status: 405, reason: "Method Not Allowed",
                         contentType: "text/plain; charset=utf-8", body: Data("Method not allowed.".utf8))
             default:
-                respond(connection, status: 404, reason: "Not Found",
+                await respond(connection, status: 404, reason: "Not Found",
                         contentType: "text/plain; charset=utf-8", body: Data("Not found.".utf8))
             }
         } catch {
@@ -232,7 +232,7 @@ final class TVDropzoneServer {
     private func handleUpload(_ connection: NWConnection, headers: [String: String], bufferedBody: Data) async {
         if let encoding = headers["transfer-encoding"], encoding.lowercased().contains("chunked") {
             // The upload page never sends chunked; refuse politely instead of guessing a framing.
-            respond(connection, status: 501, reason: "Not Implemented",
+            await respond(connection, status: 501, reason: "Not Implemented",
                     contentType: "text/plain; charset=utf-8",
                     body: Data("Chunked uploads are not supported. Send the file with a Content-Length.".utf8))
             onUploadRejected?("Chunked uploads are not supported.")
@@ -240,7 +240,7 @@ final class TVDropzoneServer {
         }
         guard let rawName = headers["x-filename"],
               let decoded = rawName.removingPercentEncoding, !decoded.isEmpty else {
-            respond(connection, status: 400, reason: "Bad Request",
+            await respond(connection, status: 400, reason: "Bad Request",
                     contentType: "text/plain; charset=utf-8", body: Data("Missing X-Filename header.".utf8))
             onUploadRejected?("The upload had no file name.")
             return
@@ -248,7 +248,7 @@ final class TVDropzoneServer {
         let filename = TVTransferProtocol.displayName((decoded as NSString).lastPathComponent)
         let fileExtension = (filename as NSString).pathExtension.lowercased()
         guard fileExtension == "ipa" || fileExtension == "zip" else {
-            respond(connection, status: 400, reason: "Bad Request",
+            await respond(connection, status: 400, reason: "Bad Request",
                     contentType: "text/plain; charset=utf-8", body: Data("Only .ipa and .zip files are accepted.".utf8))
             onUploadRejected?("Only .ipa and .zip files are accepted.")
             return
@@ -256,14 +256,14 @@ final class TVDropzoneServer {
         guard let lengthText = headers["content-length"], !lengthText.isEmpty,
               lengthText.utf8.allSatisfy({ $0 >= 48 && $0 <= 57 }),
               let total = Int64(lengthText), total > 0 else {
-            respond(connection, status: 400, reason: "Bad Request",
+            await respond(connection, status: 400, reason: "Bad Request",
                     contentType: "text/plain; charset=utf-8",
                     body: Data("A Content-Length header with the file size is required.".utf8))
             onUploadRejected?("The upload had no readable file size.")
             return
         }
         guard !uploadInProgress else {
-            respond(connection, status: 409, reason: "Conflict",
+            await respond(connection, status: 409, reason: "Conflict",
                     contentType: "text/plain; charset=utf-8", body: Data("Another upload is already in progress.".utf8))
             return
         }
@@ -320,7 +320,7 @@ final class TVDropzoneServer {
         }
         // The file is complete: answer first, then hand it to the installer,
         // exactly like the paired receiver reports results only after receipt.
-        await respondAndWait(connection, status: 200, reason: "OK",
+        await respond(connection, status: 200, reason: "OK",
             contentType: "text/plain; charset=utf-8", body: Data("Received \(filename).".utf8))
         handedOff = true
         onUploadFinished?(filename, file)
@@ -328,18 +328,13 @@ final class TVDropzoneServer {
 
     // MARK: - Responses and reads
 
-    private func respond(_ connection: NWConnection, status: Int, reason: String, contentType: String, body: Data) {
-        var head = "HTTP/1.1 \(status) \(reason)\r\n"
-        head += "Content-Type: \(contentType)\r\n"
-        head += "Content-Length: \(body.count)\r\n"
-        head += "Cache-Control: no-store\r\n"
-        head += "Connection: close\r\n\r\n"
-        var data = Data(head.utf8)
-        data.append(body)
-        connection.send(content: data, completion: .contentProcessed { _ in connection.cancel() })
-    }
-
-    private func respondAndWait(_ connection: NWConnection, status: Int, reason: String, contentType: String, body: Data) async {
+    // Responses are awaited, never fire-and-forget: the connection task
+    // cancels the connection as soon as handle returns, and a send that has
+    // only been enqueued is discarded by that cancel before it flushes.
+    // In 1.0.8 this killed every GET / page load, so Safari reported the
+    // connection as lost; TVTCPReceiver already awaits its result send the
+    // same way before returning.
+    private func respond(_ connection: NWConnection, status: Int, reason: String, contentType: String, body: Data) async {
         var head = "HTTP/1.1 \(status) \(reason)\r\n"
         head += "Content-Type: \(contentType)\r\n"
         head += "Content-Length: \(body.count)\r\n"
