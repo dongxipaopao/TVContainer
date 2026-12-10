@@ -171,7 +171,11 @@ struct TVOperationStatus: View {
             VStack(alignment: .leading, spacing: 24) {
                 HStack(spacing: 24) {
                     if library.busy && !library.downloading { ProgressView() }
-                    Text(library.status).foregroundStyle(.secondary)
+                    Text(library.status).font(.body).foregroundStyle(.secondary)
+                        .lineLimit(nil)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     if library.downloading { Button("Cancel Download") { library.cancelDownload() } }
                 }
                 if library.downloading {

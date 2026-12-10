@@ -106,7 +106,10 @@ struct TVWebDAVView: View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 24) {
                 if model.phase == .loading || model.phase == .installing { ProgressView() }
-                Text(model.statusText).font(.title3)
+                Text(model.statusText).font(.body)
+                    .lineLimit(nil)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if model.isDownloading {
                     Button("Cancel Download") { model.cancelDownload() }

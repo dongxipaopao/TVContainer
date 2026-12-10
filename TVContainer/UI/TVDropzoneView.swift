@@ -30,7 +30,10 @@ struct TVDropzoneView: View {
                     }
                 }
             }
-            Text(model.statusText).font(.title2)
+            Text(model.statusText).font(.body)
+                .lineLimit(nil)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: 1400, alignment: .leading)
             Spacer()
         }
