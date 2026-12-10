@@ -35,8 +35,8 @@ The project generator exports its layered Apple TV icon and Top Shelf renditions
 App and certificate downloads display progress in B, KB, MB, GB, or larger units
 with fixed-width tabular counters. Known-length downloads keep the unit selected
 from the total size; servers without a content length show an indeterminate bar.
-The small QR button beside Search apps opens a two-column popup with
-scannable GitHub QR codes. Press Back on the remote to dismiss it.
+The Apps page is an immersive home-screen style icon grid: selecting a tile
+launches it directly, and a long press offers Details and Delete.
 
 ## Use
 
@@ -56,7 +56,7 @@ for the SideTVStore handshake and exact wire framing.
    The identity is validated and saved in the device Keychain.
 2. Open Install from URL and enter a direct download link to a decrypted tvOS IPA.
    ZIP downloads containing one IPA are also supported, including `.ipa.zip`.
-3. Select an app card, then Launch, or press Play/Pause in the details screen.
+3. Select an app tile to launch it directly (long-press for Details/Delete).
 4. Inside a guest, hold Play/Pause for two seconds to request a return to the library.
 
 Normal Back and Select presses stay with the guest's native tvOS focus engine.

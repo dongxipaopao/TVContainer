@@ -1,39 +1,35 @@
 import SwiftUI
 
+/// A tvOS home-screen style tile: just the app artwork with its name
+/// underneath. The card button style supplies the focus lift and shadow.
 struct TVGuestCard: View {
     let app: TVGuest
 
     private var artworkWidth: CGFloat {
-        min(400, max(220, 200 * app.artworkAspectRatio))
+        min(440, max(300, 240 * app.artworkAspectRatio))
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        VStack(spacing: 18) {
             Group {
                 if let icon = app.icon {
                     Image(uiImage: icon).resizable().interpolation(.high).scaledToFit()
                 } else {
                     ZStack {
                         Rectangle().fill(.blue.gradient)
-                        Image(systemName: "app.dashed").font(.system(size: 66)).foregroundStyle(.white)
+                        Image(systemName: "app.dashed").font(.system(size: 80)).foregroundStyle(.white)
                     }
                 }
             }
             .frame(width: artworkWidth, height: artworkWidth / app.artworkAspectRatio)
-            .clipped()
-            VStack(alignment: .leading, spacing: 8) {
-                Text(app.name).font(.headline).lineLimit(1)
-                Text(app.version).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            }
-            .padding(.horizontal, 22)
-            .padding(.top, 18)
-            .padding(.bottom, 22)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .clipShape(RoundedRectangle(cornerRadius: 24))
+            Text(app.name)
+                .font(.headline)
+                .lineLimit(1)
+                .frame(width: artworkWidth)
         }
-        .frame(width: artworkWidth)
-        .background(.white.opacity(0.07))
-        .clipShape(RoundedRectangle(cornerRadius: 20))
         .accessibilityElement(children: .combine)
+        .accessibilityLabel(app.name)
     }
 }
 

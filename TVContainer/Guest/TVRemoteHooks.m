@@ -362,6 +362,42 @@ static UIWindow *TVPresenterWindow(UIWindow *preferred) {
 
 #pragma mark - Trigger
 
+
+// Full-screen transition shown while the process relaunches into another
+// guest or back to the library, so the screen never flashes the tvOS home
+// screen or a frozen guest frame in between.
+static void TVShowTransitionOverlay(NSString *name) {
+    UIWindow *window = nil;
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class]) continue;
+        for (UIWindow *candidate in ((UIWindowScene *)scene).windows) {
+            if (candidate.isKeyWindow) { window = candidate; break; }
+        }
+        if (window) break;
+    }
+    if (!window) return;
+    UIView *overlay = [[UIView alloc] initWithFrame:window.bounds];
+    overlay.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.82];
+    overlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    UIActivityIndicatorView *spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleLarge];
+    spinner.center = CGPointMake(CGRectGetMidX(overlay.bounds), CGRectGetMidY(overlay.bounds) - 40);
+    spinner.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin |
+        UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
+    [spinner startAnimating];
+    [overlay addSubview:spinner];
+    if (name.length) {
+        UILabel *label = [UILabel new];
+        label.text = name;
+        label.textColor = UIColor.whiteColor;
+        label.font = [UIFont preferredFontForTextStyle:UIFontTextStyleTitle2];
+        [label sizeToFit];
+        label.center = CGPointMake(CGRectGetMidX(overlay.bounds), CGRectGetMidY(overlay.bounds) + 30);
+        label.autoresizingMask = spinner.autoresizingMask;
+        [overlay addSubview:label];
+    }
+    [window addSubview:overlay];
+}
+
 @implementation TVRemoteReturn
 + (instancetype)shared {
     static TVRemoteReturn *instance;
@@ -370,12 +406,14 @@ static UIWindow *TVPresenterWindow(UIWindow *preferred) {
     return instance;
 }
 - (void)returnToLibraryDirectly {
+    TVShowTransitionOverlay(@"TVContainer");
     [NSUserDefaults.lcUserDefaults setObject:@"ui" forKey:@"selected"];
     [NSUserDefaults.lcUserDefaults removeObjectForKey:@"selectedContainer"];
     [NSUserDefaults.lcUserDefaults synchronize];
     [LCSharedUtils launchToGuestAppWithClassicMode:0];
 }
-- (void)switchToFolder:(NSString *)folder container:(NSString *)container {
+- (void)switchToFolder:(NSString *)folder container:(NSString *)container name:(NSString *)name {
+    TVShowTransitionOverlay(name);
     // The same defaults writes TVLaunchGuestFolder performs for a launch
     // from the library, followed by the same classic-mode relaunch the
     // return path above already uses from inside a guest.
@@ -425,7 +463,7 @@ static UIWindow *TVPresenterWindow(UIWindow *preferred) {
         __weak typeof(self) weakSelf = self;
         dock.onSwitch = ^(NSDictionary *target) {
             weakSelf.activeDock = nil;
-            [weakSelf switchToFolder:target[@"folder"] container:target[@"container"]];
+            [weakSelf switchToFolder:target[@"folder"] container:target[@"container"] name:target[@"name"]];
         };
         dock.onReturn = ^{
             weakSelf.activeDock = nil;

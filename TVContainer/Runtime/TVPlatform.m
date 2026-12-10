@@ -12,24 +12,58 @@ BOOL TVRelaunch(void (^completion)(NSError *)) {
     BOOL usingConfigurationAPI = [workspace respondsToSelector:@selector(openApplicationWithBundleIdentifier:usingConfiguration:completionHandler:)];
     if (!configurationAPI && !usingConfigurationAPI) return NO;
     NSString *bundleID = NSUserDefaults.lcMainBundle.bundleIdentifier;
+    // Relaunch sequence: the guest can only take over in a fresh process
+    // (LCBootstrap runs before UIKit starts), so the system has to start
+    // TVContainer again after this process dies. An open request for an
+    // already-running app completes immediately as a foreground no-op, so
+    // firing both requests up front and then killing ourselves leaves no
+    // request in flight and tvOS drops the user on the home screen. Chain
+    // them instead: when the first request completes, queue the second one
+    // and terminate synchronously in the same handler, so LaunchServices
+    // still holds a pending open for TVContainer at the moment the process
+    // dies and starts a fresh one straight into the selected guest (or the
+    // library when returning). This mirrors upstream LiveContainer, which
+    // also terminates inside the completion handler rather than after a
+    // main-queue hop.
     __block NSUInteger failures = 0;
-    void (^handler)(BOOL, NSError *) = ^(BOOL success, NSError *error) {
+    __block BOOL finished = NO;
+    void (^fail)(NSError *) = ^(NSError *error) {
+        if (finished) return;
+        finished = YES;
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (!success) {
-                if (++failures == 2) completion(error ?: [NSError errorWithDomain:@"TVContainer" code:1 userInfo:@{NSLocalizedDescriptionKey: @"tvOS refused the relaunch request. Close and reopen TVContainer to launch the selected app."}]);
-                return;
-            }
-            // Queue both open requests before terminating, as in upstream's
-            // foreground relaunch sequence. Enter the guest before UIKit starts.
-            [NSUserDefaults.lcUserDefaults synchronize];
-            kill(getpid(), SIGKILL);
+            completion(error ?: [NSError errorWithDomain:@"TVContainer" code:1 userInfo:@{NSLocalizedDescriptionKey: @"tvOS refused the relaunch request. Close and reopen TVContainer to launch the selected app."}]);
         });
     };
-    for (NSUInteger attempt = 0; attempt < 2; attempt++) {
+    __block void (^open)(BOOL);
+    open = ^(BOOL finalRequest) {
         _LSOpenConfiguration *configuration = [NSClassFromString(@"_LSOpenConfiguration") new];
+        void (^handler)(BOOL, NSError *) = ^(BOOL success, NSError *error) {
+            if (finished) return;
+            if (!success) {
+                if (++failures >= 3) fail(error);
+                else open(finalRequest);
+                return;
+            }
+            if (!finalRequest) {
+                // Queue the relaunch, then die before it can complete as a
+                // foreground no-op: the pending request is what makes the
+                // system start a fresh TVContainer process.
+                open(YES);
+                finished = YES;
+                [NSUserDefaults.lcUserDefaults synchronize];
+                kill(getpid(), SIGKILL);
+                return;
+            }
+        };
         if (configurationAPI) [workspace openApplicationWithBundleIdentifier:bundleID configuration:configuration completionHandler:handler];
         else [workspace openApplicationWithBundleIdentifier:bundleID usingConfiguration:configuration completionHandler:handler];
-    }
+    };
+    open(NO);
+    // If LaunchServices never answers, surface an error instead of leaving
+    // the launcher waiting forever; the selection stays queued either way.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        fail(nil);
+    });
     return YES;
 }
 

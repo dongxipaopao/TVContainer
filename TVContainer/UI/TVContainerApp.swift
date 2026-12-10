@@ -33,6 +33,7 @@ final class TVLibrary: ObservableObject {
     @Published var downloading = false
     @Published var downloadProgress = TVDownloadProgress()
     @Published var error: String?
+    @Published var launchingName: String?
     @Published var certificateInstalled = TVInstaller.hasCertificate()
     private var operation: Task<Void, Never>?
     private var activeDownloadID: UUID?
@@ -124,9 +125,15 @@ final class TVLibrary: ObservableObject {
         } catch { self.error = error.localizedDescription }
     }
     func launch(_ app: TVGuest) {
-        guard !busy else { return }
+        guard !busy, launchingName == nil else { return }
+        // The process relaunches straight into the guest; show a transition
+        // instead of leaving the grid frozen until the screen changes.
+        launchingName = app.name
         TVInstaller.launchApp(app.id) { [weak self] error in
-            Task { @MainActor in self?.error = error?.localizedDescription }
+            Task { @MainActor in
+                self?.launchingName = nil
+                self?.error = error?.localizedDescription
+            }
         }
     }
     func launchFromTopShelf(_ folder: String) {

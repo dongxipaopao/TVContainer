@@ -5,34 +5,28 @@ struct TVHomeView: View {
     @EnvironmentObject private var library: TVLibrary
     @State private var selectedTab = 0
     @State private var installURL = ""
-    @State private var showProjects = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         TabView(selection: $selectedTab) {
-            TVAppsView(showProjects: $showProjects).tabItem { Label("Apps", systemImage: "square.grid.2x2") }.tag(0)
+            TVAppsView().tabItem { Label("Apps", systemImage: "square.grid.2x2") }.tag(0)
             TVInstallView(url: $installURL).tabItem { Label("Install from…", systemImage: "arrow.down.circle") }.tag(1)
             TVSettingsView().tabItem { Label("Settings", systemImage: "gearshape") }.tag(2)
 #if DEBUG
             TVCrashLogsView().tabItem { Label("Logs", systemImage: "doc.text.magnifyingglass") }.tag(4)
 #endif
         }
-        .disabled(showProjects)
         .overlay {
-            ZStack {
-                if showProjects {
-                    Color.black.opacity(0.65).ignoresSafeArea()
-                        .transition(.opacity)
-                    TVWorthCheckingOutView()
-                        .frame(width: 1400, height: 800)
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 32))
-                        .transition(reduceMotion ? .opacity : .scale(scale: 0.94).combined(with: .opacity))
-                        .onExitCommand { showProjects = false }
+            if let name = library.launchingName {
+                ZStack {
+                    Color.black.opacity(0.72).ignoresSafeArea()
+                    VStack(spacing: 28) {
+                        ProgressView().controlSize(.large)
+                        Text(name).font(.title2.bold())
+                    }
                 }
+                .transition(.opacity)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .allowsHitTesting(showProjects)
         }
-        .animation(reduceMotion ? .easeOut(duration: 0.18) : .spring(response: 0.32, dampingFraction: 0.88), value: showProjects)
+        .animation(.easeOut(duration: 0.2), value: library.launchingName)
         .alert("TVContainer", isPresented: Binding(get: { library.error != nil }, set: { if !$0 { library.error = nil } })) {
             Button("OK") { library.error = nil }
         } message: { Text(library.error ?? "") }
@@ -50,68 +44,75 @@ struct TVHomeView: View {
     }
 }
 
+/// The Apps page is an immersive, tvOS home-screen style icon grid: no
+/// title, search field or extra buttons. The focused app's artwork becomes
+/// the blurred backdrop, selecting a tile launches it directly, and a long
+/// press keeps Details / Delete within reach.
 struct TVAppsView: View {
     @EnvironmentObject private var library: TVLibrary
-    @State private var search = ""
     @State private var pendingDeletion: TVGuest?
-    @Binding var showProjects: Bool
-    private var filtered: [TVGuest] {
-        library.apps.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) || $0.bundleID.localizedCaseInsensitiveContains(search) }
+    @State private var detailApp: TVGuest?
+    @FocusState private var focusedID: String?
+    private var focusedApp: TVGuest? {
+        library.apps.first { $0.id == focusedID } ?? library.apps.first
     }
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 36) {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 12) {
-                            Text("TVContainer").font(.largeTitle.bold())
-                            Text("LiveContainer port for Apple TV").foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Text("\(library.apps.count) apps").foregroundStyle(.secondary)
-                    }
-                    HStack(spacing: 20) {
-                        TextField("Search apps", text: $search).frame(maxWidth: 700)
-                        Button {
-                            showProjects = true
-                        } label: {
-                            Image(systemName: "qrcode")
-                                .font(.system(size: 24, weight: .medium))
-                                .frame(width: 28, height: 28)
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .accessibilityLabel("Worth checking out")
-                        .accessibilityIdentifier("worthCheckingOut")
-                    }
-                    if library.apps.isEmpty {
-                        VStack(spacing: 24) {
-                            Image(systemName: "appletv").font(.system(size: 80))
-                            Text("Make room for your apps").font(.title2.bold())
-                            Text("Import a signing certificate in Settings, then choose Install from….")
-                                .foregroundStyle(.secondary).multilineTextAlignment(.center)
-                        }.frame(maxWidth: .infinity, minHeight: 360)
-                    } else {
-                        TVAppFlowLayout {
-                            ForEach(filtered) { app in
-                                NavigationLink { TVAppDetailView(app: app) } label: {
-                                    TVGuestCard(app: app)
-                                }
-                                .buttonStyle(.card)
-                                .contextMenu {
-                                    Button("Launch", systemImage: "play.fill") { library.launch(app) }
-                                        .disabled(library.busy)
-                                    Button("Delete App", systemImage: "trash", role: .destructive) { pendingDeletion = app }
-                                        .disabled(library.busy)
-                                }
+        ZStack {
+            backdrop
+            if library.apps.isEmpty {
+                VStack(spacing: 24) {
+                    Image(systemName: "appletv").font(.system(size: 90))
+                    Text("Make room for your apps").font(.title2.bold())
+                    Text("Import a signing certificate in Settings, then choose Install from….")
+                        .foregroundStyle(.secondary).multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    TVAppFlowLayout(spacing: 56, rowSpacing: 64) {
+                        ForEach(library.apps) { app in
+                            Button { library.launch(app) } label: {
+                                TVGuestCard(app: app)
+                            }
+                            .buttonStyle(.card)
+                            .focused($focusedID, equals: app.id)
+                            .disabled(library.busy || library.launchingName != nil)
+                            .contextMenu {
+                                Button("Launch", systemImage: "play.fill") { library.launch(app) }
+                                    .disabled(library.busy)
+                                Button("Details", systemImage: "info.circle") { detailApp = app }
+                                Button("Delete App", systemImage: "trash", role: .destructive) { pendingDeletion = app }
+                                    .disabled(library.busy)
                             }
                         }
-                        if filtered.isEmpty { Text("No matching apps.").foregroundStyle(.secondary) }
                     }
-                }.padding(64)
+                    .padding(.horizontal, 96)
+                    .padding(.top, 72)
+                    .padding(.bottom, 96)
+                }
             }
-            .modifier(TVDeleteAppConfirmation(app: $pendingDeletion))
         }
+        .modifier(TVDeleteAppConfirmation(app: $pendingDeletion))
+        .fullScreenCover(item: $detailApp) { app in
+            TVAppDetailView(app: app)
+        }
+    }
+
+    @ViewBuilder private var backdrop: some View {
+        ZStack {
+            Color.black
+            if let icon = focusedApp?.icon {
+                Image(uiImage: icon)
+                    .resizable()
+                    .scaledToFill()
+                    .blur(radius: 90)
+                    .opacity(0.55)
+            }
+            LinearGradient(colors: [.black.opacity(0.25), .black.opacity(0.72)],
+                           startPoint: .top, endPoint: .bottom)
+        }
+        .ignoresSafeArea()
+        .animation(.easeInOut(duration: 0.45), value: focusedApp?.id)
     }
 }
 
@@ -136,6 +137,7 @@ struct TVAppDetailView: View {
                 Button("Launch", systemImage: "play.fill") { library.launch(app) }
                     .focused($launchFocused).disabled(library.busy)
                 Button("Delete App", systemImage: "trash", role: .destructive) { pendingDeletion = app }.disabled(library.busy)
+                Button("Close", systemImage: "xmark") { dismiss() }
             }
             Text("Press Play/Pause to launch. Inside a guest app, hold Play/Pause for two seconds to open the popup menu (customize it in Settings).")
                 .font(.callout).foregroundStyle(.secondary).frame(maxWidth: 1000, alignment: .leading)
