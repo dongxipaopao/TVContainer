@@ -4,17 +4,42 @@
 #import "../../LiveContainer/utils.h"
 #import "../Runtime/TVPlatform.h"
 
-// Preserve native guest focus and Back/Select behavior. A long Play/Pause
-// press opens a switcher menu: jump straight to another installed guest, or
-// return to the library. UIKit routes normal presses to the guest.
+// Preserve native guest focus and Back/Select behavior. Play/Pause opens a
+// floating popup dock along one screen edge (like the phone LiveContainer
+// Orbit plugin): jump straight to another installed guest, or return to the
+// library. Edge, label mode, icon size, bar width, visible item count and
+// the trigger (hold 2s by default, single press, or both) are customizable
+// in TVContainer Settings → Popup Menu and read from the shared defaults
+// when a guest window appears. UIKit routes normal presses to the guest.
 @interface TVRemoteReturn : NSObject
 + (instancetype)shared;
-- (void)returnToLibrary:(UILongPressGestureRecognizer *)gesture;
+- (void)toggleDock:(UIGestureRecognizer *)gesture;
 @end
 
 @interface TVRemoteReturn ()
-@property (nonatomic, weak) UIAlertController *activeMenu;
+@property (nonatomic, weak) UIViewController *activeDock;
+@property (nonatomic) NSTimeInterval lastLongPressAt;
 @end
+
+// Popup preferences, written by the Settings UI (UserDefaults.standard in
+// the library process) and read here from the shared lcUserDefaults.
+static NSDictionary *TVPopupSettings(void) {
+    NSUserDefaults *defaults = NSUserDefaults.lcUserDefaults ?: NSUserDefaults.standardUserDefaults;
+    NSString *edge = [defaults stringForKey:@"tvPopup.edge"];
+    if (![@[@"left", @"right", @"top", @"bottom"] containsObject:edge]) edge = @"right";
+    NSString *labelMode = [defaults stringForKey:@"tvPopup.labelMode"];
+    if (![@[@"icon", @"iconText"] containsObject:labelMode]) labelMode = @"iconText";
+    NSString *iconSize = [defaults stringForKey:@"tvPopup.iconSize"];
+    if (![@[@"small", @"medium", @"large"] containsObject:iconSize]) iconSize = @"medium";
+    NSString *barWidth = [defaults stringForKey:@"tvPopup.barWidth"];
+    if (![@[@"narrow", @"medium", @"wide"] containsObject:barWidth]) barWidth = @"medium";
+    NSInteger visible = [defaults integerForKey:@"tvPopup.visibleCount"];
+    if (visible < 3 || visible > 8) visible = 5;
+    NSString *trigger = [defaults stringForKey:@"tvPopup.trigger"];
+    if (![@[@"longPress", @"single", @"both"] containsObject:trigger]) trigger = @"longPress";
+    return @{@"edge": edge, @"labelMode": labelMode, @"iconSize": iconSize,
+             @"barWidth": barWidth, @"visibleCount": @(visible), @"trigger": trigger};
+}
 
 // Enumerate the installed guests exactly like TVLibrary.reload: folders
 // ending in .app under Documents/Applications whose Info.plist carries a
@@ -46,12 +71,55 @@ static NSArray<NSDictionary *> *TVSwitchTargets(NSString **currentName) {
             if (currentName) *currentName = name;
             continue;
         }
-        [targets addObject:@{@"folder": folderURL.lastPathComponent, @"name": name, @"container": container}];
+        [targets addObject:@{@"folder": folderURL.lastPathComponent, @"name": name,
+                             @"container": container, @"path": folderURL.path, @"info": info ?: @{}}];
     }
     [targets sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
         return [a[@"name"] localizedStandardCompare:b[@"name"]];
     }];
     return targets;
+}
+
+// Best-effort guest icon, mirroring TVGuestIcon.load: icon names from the
+// guest Info.plist resolved inside the guest bundle (its Assets.car), then
+// loose icon PNGs in the bundle root.
+static UIImage *TVGuestDockIcon(NSString *bundlePath, NSDictionary *info) {
+    NSBundle *bundle = [NSBundle bundleWithPath:bundlePath];
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    void (^append)(id) = ^(id value) {
+        if ([value isKindOfClass:NSString.class] && [(NSString *)value length]) [names addObject:value];
+        if ([value isKindOfClass:NSArray.class]) [names addObjectsFromArray:[value reverseObjectEnumerator].allObjects];
+    };
+    for (NSString *key in @[@"CFBundleIcons~appletv", @"CFBundleIcons~tv", @"CFBundleIcons"]) {
+        NSDictionary *primary = info[key][@"CFBundlePrimaryIcon"];
+        if ([primary isKindOfClass:NSDictionary.class]) {
+            append(primary[@"CFBundleIconName"]);
+            append(primary[@"CFBundleIconFiles"]);
+            append(primary[@"CFBundleIconFile"]);
+        }
+    }
+    append(info[@"CFBundleIconName"]);
+    append(info[@"CFBundleIconFiles"]);
+    append(info[@"CFBundleIconFile"]);
+    [names addObjectsFromArray:@[@"App Icon - Small", @"App Icon", @"AppIcon", @"AppIcon-small", @"Icon"]];
+    NSMutableSet<NSString *> *tried = [NSMutableSet set];
+    for (NSString *name in names) {
+        if (![name isKindOfClass:NSString.class] || [tried containsObject:name]) continue;
+        [tried addObject:name];
+        UIImage *image = [UIImage imageNamed:name inBundle:bundle compatibleWithTraitCollection:nil]
+            ?: [UIImage imageWithContentsOfFile:[bundlePath stringByAppendingPathComponent:name]];
+        if (image) return image;
+    }
+    for (NSString *file in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:bundlePath error:nil] ?: @[]) {
+        NSString *lower = file.lowercaseString;
+        if (([lower hasSuffix:@".png"] || [lower hasSuffix:@".lsr"]) &&
+            [lower containsString:@"icon"]) {
+            UIImage *image = [UIImage imageNamed:file inBundle:bundle compatibleWithTraitCollection:nil]
+                ?: [UIImage imageWithContentsOfFile:[bundlePath stringByAppendingPathComponent:file]];
+            if (image) return image;
+        }
+    }
+    return nil;
 }
 
 // The view controller a menu should be presented from: the topmost presented
@@ -90,6 +158,210 @@ static UIWindow *TVPresenterWindow(UIWindow *preferred) {
     return nil;
 }
 
+#pragma mark - Dock item
+
+@interface TVDockItem : UIControl
+@property (nonatomic, strong) UIImageView *iconView;
+@property (nonatomic, strong) UILabel *nameLabel;
+@property (nonatomic) BOOL showsName;
+- (instancetype)initWithIcon:(UIImage *)icon name:(NSString *)name showsName:(BOOL)showsName;
+@end
+
+@implementation TVDockItem
+- (instancetype)initWithIcon:(UIImage *)icon name:(NSString *)name showsName:(BOOL)showsName {
+    if (!(self = [super initWithFrame:CGRectZero])) return nil;
+    _showsName = showsName;
+    self.accessibilityLabel = name;
+    self.layer.cornerRadius = 18;
+    self.backgroundColor = [UIColor.whiteColor colorWithAlphaComponent:0.08];
+    _iconView = [[UIImageView alloc] initWithImage:icon];
+    _iconView.contentMode = UIViewContentModeScaleAspectFit;
+    _iconView.layer.cornerRadius = 12;
+    _iconView.clipsToBounds = YES;
+    _iconView.translatesAutoresizingMaskIntoConstraints = NO;
+    [self addSubview:_iconView];
+    _nameLabel = [UILabel new];
+    _nameLabel.text = name;
+    _nameLabel.font = [UIFont systemFontOfSize:20 weight:UIFontWeightMedium];
+    _nameLabel.textColor = UIColor.whiteColor;
+    _nameLabel.textAlignment = NSTextAlignmentCenter;
+    _nameLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    _nameLabel.hidden = !showsName;
+    _nameLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    [self addSubview:_nameLabel];
+    [NSLayoutConstraint activateConstraints:@[
+        [_iconView.topAnchor constraintEqualToAnchor:self.topAnchor constant:8],
+        [_iconView.centerXAnchor constraintEqualToAnchor:self.centerXAnchor],
+        [_nameLabel.topAnchor constraintEqualToAnchor:_iconView.bottomAnchor constant:4],
+        [_nameLabel.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:4],
+        [_nameLabel.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-4],
+        [_nameLabel.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-6],
+    ]];
+    if (!showsName) {
+        [_iconView.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-8].active = YES;
+    }
+    return self;
+}
+- (BOOL)canBecomeFocused { return YES; }
+- (void)didUpdateFocusInContext:(UIFocusUpdateContext *)context
+       withAnimationCoordinator:(UIFocusAnimationCoordinator *)coordinator {
+    [super didUpdateFocusInContext:context withAnimationCoordinator:coordinator];
+    BOOL focused = context.nextFocusedView == self;
+    [coordinator addCoordinatedAnimations:^{
+        self.transform = focused ? CGAffineTransformMakeScale(1.07, 1.07) : CGAffineTransformIdentity;
+        self.backgroundColor = [UIColor.whiteColor colorWithAlphaComponent:focused ? 0.28 : 0.08];
+    } completion:nil];
+}
+@end
+
+#pragma mark - Dock view controller
+
+@interface TVPopupDockViewController : UIViewController
+@property (nonatomic, copy) NSArray<NSDictionary *> *targets;
+@property (nonatomic, copy) NSDictionary *settings;
+@property (nonatomic, copy) void (^onSwitch)(NSDictionary *target);
+@property (nonatomic, copy) void (^onReturn)(void);
+@property (nonatomic, strong) TVDockItem *firstItem;
+@end
+
+@implementation TVPopupDockViewController
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.35];
+
+    NSString *edge = self.settings[@"edge"];
+    BOOL vertical = [edge isEqualToString:@"left"] || [edge isEqualToString:@"right"];
+    BOOL showsName = [self.settings[@"labelMode"] isEqualToString:@"iconText"];
+    CGFloat iconSide = [self.settings[@"iconSize"] isEqualToString:@"small"] ? 64
+        : [self.settings[@"iconSize"] isEqualToString:@"large"] ? 128 : 96;
+    CGFloat padding = [self.settings[@"barWidth"] isEqualToString:@"narrow"] ? 16
+        : [self.settings[@"barWidth"] isEqualToString:@"wide"] ? 44 : 28;
+    NSInteger visible = [self.settings[@"visibleCount"] integerValue];
+
+    // Item cross-axis must fit icon + label; the bar-width setting adds
+    // breathing room around that minimum.
+    CGFloat labelHeight = showsName ? 32 : 0;
+    CGFloat itemCross = MAX(iconSide, 120) + 16;
+    CGFloat itemAlong = iconSide + labelHeight + 18;
+    CGFloat spacing = 14;
+    CGFloat barCross = itemCross + padding * 2;
+    CGFloat barAlong = visible * itemAlong + (visible - 1) * spacing + padding * 2;
+    CGSize screen = UIScreen.mainScreen.bounds.size;
+    barAlong = MIN(barAlong, (vertical ? screen.height : screen.width) - 72);
+
+    UIVisualEffectView *bar = [[UIVisualEffectView alloc]
+        initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemMaterialDark]];
+    bar.layer.cornerRadius = 28;
+    bar.clipsToBounds = YES;
+    bar.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:bar];
+
+    UIScrollView *scroll = [UIScrollView new];
+    scroll.showsVerticalScrollIndicator = NO;
+    scroll.showsHorizontalScrollIndicator = NO;
+    scroll.translatesAutoresizingMaskIntoConstraints = NO;
+    [bar.contentView addSubview:scroll];
+
+    UIStackView *stack = [UIStackView new];
+    stack.axis = vertical ? UILayoutConstraintAxisVertical : UILayoutConstraintAxisHorizontal;
+    stack.spacing = spacing;
+    stack.alignment = UIStackViewAlignmentCenter;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    [scroll addSubview:stack];
+
+    NSMutableArray<NSDictionary *> *items = [self.targets mutableCopy];
+    [items addObject:@{@"name": @"Return to TVContainer", @"symbol": @"house.fill", @"action": @"return"}];
+    [items addObject:@{@"name": @"Cancel", @"symbol": @"xmark", @"action": @"cancel"}];
+    for (NSUInteger index = 0; index < items.count; index++) {
+        NSDictionary *target = items[index];
+        UIImage *icon = target[@"symbol"]
+            ? [UIImage systemImageNamed:target[@"symbol"]
+                      withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:iconSide * 0.55]]
+            : TVGuestDockIcon(target[@"path"], target[@"info"]);
+        if (!icon) {
+            icon = [UIImage systemImageNamed:@"app.fill"
+                           withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:iconSide * 0.55]];
+        }
+        TVDockItem *item = [[TVDockItem alloc] initWithIcon:icon name:target[@"name"] showsName:showsName];
+        item.tintColor = UIColor.whiteColor;
+        item.translatesAutoresizingMaskIntoConstraints = NO;
+        [item.widthAnchor constraintEqualToConstant:itemCross].active = YES;
+        [item.heightAnchor constraintEqualToConstant:itemAlong].active = YES;
+        [item.iconView.widthAnchor constraintEqualToConstant:iconSide].active = YES;
+        [item.iconView.heightAnchor constraintEqualToConstant:iconSide].active = YES;
+        item.tag = (NSInteger)index;
+        [item addTarget:self action:@selector(itemChosen:) forControlEvents:UIControlEventPrimaryActionTriggered];
+        [stack addArrangedSubview:item];
+        if (!self.firstItem) self.firstItem = item;
+    }
+
+    // Pin the bar to the chosen edge, centered along it. The scroll view is
+    // sized to the visible count; extra items scroll in with focus.
+    NSMutableArray<NSLayoutConstraint *> *constraints = [NSMutableArray arrayWithArray:@[
+        [scroll.topAnchor constraintEqualToAnchor:bar.contentView.topAnchor],
+        [scroll.bottomAnchor constraintEqualToAnchor:bar.contentView.bottomAnchor],
+        [scroll.leadingAnchor constraintEqualToAnchor:bar.contentView.leadingAnchor],
+        [scroll.trailingAnchor constraintEqualToAnchor:bar.contentView.trailingAnchor],
+        [stack.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor constant:padding],
+        [stack.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor constant:-padding],
+        [stack.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor constant:padding],
+        [stack.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor constant:-padding],
+    ]];
+    if (vertical) {
+        [constraints addObjectsFromArray:@[
+            [bar.widthAnchor constraintEqualToConstant:barCross],
+            [bar.heightAnchor constraintEqualToConstant:barAlong],
+            [bar.centerYAnchor constraintEqualToAnchor:self.view.centerYAnchor],
+            [stack.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-padding * 2],
+        ]];
+        [constraints addObject:[edge isEqualToString:@"left"]
+            ? [bar.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:36]
+            : [bar.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-36]];
+    } else {
+        [constraints addObjectsFromArray:@[
+            [bar.heightAnchor constraintEqualToConstant:itemAlong + padding * 2],
+            [bar.widthAnchor constraintEqualToConstant:barAlong],
+            [bar.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
+            [stack.heightAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.heightAnchor constant:-padding * 2],
+        ]];
+        [constraints addObject:[edge isEqualToString:@"top"]
+            ? [bar.topAnchor constraintEqualToAnchor:self.view.topAnchor constant:36]
+            : [bar.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor constant:-36]];
+    }
+    [NSLayoutConstraint activateConstraints:constraints];
+}
+- (NSArray<id<UIFocusEnvironment>> *)preferredFocusEnvironments {
+    return self.firstItem ? @[self.firstItem] : @[];
+}
+- (void)itemChosen:(TVDockItem *)item {
+    NSMutableArray<NSDictionary *> *items = [self.targets mutableCopy];
+    [items addObject:@{@"action": @"return"}];
+    [items addObject:@{@"action": @"cancel"}];
+    NSDictionary *target = items[item.tag];
+    NSString *action = target[@"action"];
+    if ([action isEqualToString:@"cancel"]) {
+        [self dismissViewControllerAnimated:YES completion:nil];
+    } else if ([action isEqualToString:@"return"]) {
+        void (^onReturn)(void) = self.onReturn;
+        [self dismissViewControllerAnimated:NO completion:^{ if (onReturn) onReturn(); }];
+    } else {
+        void (^onSwitch)(NSDictionary *) = self.onSwitch;
+        [self dismissViewControllerAnimated:NO completion:^{ if (onSwitch) onSwitch(target); }];
+    }
+}
+- (void)pressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
+    for (UIPress *press in presses) {
+        if (press.type == UIPressTypeMenu) {
+            [self dismissViewControllerAnimated:YES completion:nil];
+            return;
+        }
+    }
+    [super pressesBegan:presses withEvent:event];
+}
+@end
+
+#pragma mark - Trigger
+
 @implementation TVRemoteReturn
 + (instancetype)shared {
     static TVRemoteReturn *instance;
@@ -113,13 +385,28 @@ static UIWindow *TVPresenterWindow(UIWindow *preferred) {
     [defaults synchronize];
     [LCSharedUtils launchToGuestAppWithClassicMode:0];
 }
-- (void)returnToLibrary:(UILongPressGestureRecognizer *)gesture {
-    if (gesture.state != UIGestureRecognizerStateBegan) return;
+- (void)toggleDock:(UIGestureRecognizer *)gesture {
+    BOOL isLongPress = [gesture isKindOfClass:UILongPressGestureRecognizer.class];
+    if (isLongPress && gesture.state != UIGestureRecognizerStateBegan) return;
+    NSString *trigger = TVPopupSettings()[@"trigger"];
+    if (isLongPress && [trigger isEqualToString:@"single"]) return;
+    if (!isLongPress) {
+        if ([trigger isEqualToString:@"longPress"]) return;
+        // A hold that already opened the dock must not re-toggle it as a
+        // tap when the button is released.
+        if (NSDate.timeIntervalSinceReferenceDate - self.lastLongPressAt < 1.0) return;
+    } else {
+        self.lastLongPressAt = NSDate.timeIntervalSinceReferenceDate;
+    }
     UIWindow *gestureWindow = [gesture.view isKindOfClass:UIWindow.class] ? (UIWindow *)gesture.view : nil;
     dispatch_async(dispatch_get_main_queue(), ^{
-        // A menu we already put up is still on screen: leave it alone.
-        if (self.activeMenu.presentingViewController) return;
-        self.activeMenu = nil;
+        // Pressing again while the dock is up closes it.
+        if (self.activeDock.presentingViewController) {
+            [self.activeDock dismissViewControllerAnimated:YES completion:nil];
+            self.activeDock = nil;
+            return;
+        }
+        self.activeDock = nil;
         NSString *currentName = nil;
         NSArray<NSDictionary *> *targets = TVSwitchTargets(&currentName);
         UIWindow *window = TVPresenterWindow(gestureWindow);
@@ -130,40 +417,46 @@ static UIWindow *TVPresenterWindow(UIWindow *preferred) {
             [self returnToLibraryDirectly];
             return;
         }
-        UIAlertController *menu = [UIAlertController alertControllerWithTitle:currentName ?: @"TVContainer"
-            message:@"Switch to another app, or return to the TVContainer library."
-            preferredStyle:UIAlertControllerStyleActionSheet];
-        for (NSDictionary *target in targets) {
-            NSString *folder = target[@"folder"];
-            NSString *container = target[@"container"];
-            [menu addAction:[UIAlertAction actionWithTitle:target[@"name"] style:UIAlertActionStyleDefault
-                handler:^(UIAlertAction *action) {
-                    self.activeMenu = nil;
-                    [self switchToFolder:folder container:container];
-                }]];
-        }
-        [menu addAction:[UIAlertAction actionWithTitle:@"Return to TVContainer" style:UIAlertActionStyleDefault
-            handler:^(UIAlertAction *action) {
-                self.activeMenu = nil;
-                [self returnToLibraryDirectly];
-            }]];
-        [menu addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel
-            handler:^(UIAlertAction *action) {
-                self.activeMenu = nil;
-            }]];
-        self.activeMenu = menu;
-        [presenter presentViewController:menu animated:YES completion:nil];
+        TVPopupDockViewController *dock = [TVPopupDockViewController new];
+        dock.targets = targets;
+        dock.settings = TVPopupSettings();
+        dock.modalPresentationStyle = UIModalPresentationOverFullScreen;
+        dock.modalTransitionStyle = UIModalTransitionStyleCrossDissolve;
+        __weak typeof(self) weakSelf = self;
+        dock.onSwitch = ^(NSDictionary *target) {
+            weakSelf.activeDock = nil;
+            [weakSelf switchToFolder:target[@"folder"] container:target[@"container"]];
+        };
+        dock.onReturn = ^{
+            weakSelf.activeDock = nil;
+            [weakSelf returnToLibraryDirectly];
+        };
+        self.activeDock = dock;
+        [presenter presentViewController:dock animated:YES completion:nil];
     });
 }
 @end
 static void addReturnGesture(UIWindow *window) {
     if (objc_getAssociatedObject(window, @selector(tv_makeKeyAndVisible))) return;
-    UILongPressGestureRecognizer *gesture = [[UILongPressGestureRecognizer alloc] initWithTarget:TVRemoteReturn.shared action:@selector(returnToLibrary:)];
-    gesture.allowedPressTypes = @[@(UIPressTypePlayPause)];
-    gesture.minimumPressDuration = 2;
-    gesture.cancelsTouchesInView = NO;
-    [window addGestureRecognizer:gesture];
-    objc_setAssociatedObject(window, @selector(tv_makeKeyAndVisible), gesture, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    // Both recognizers are always installed; which ones act is decided by
+    // the trigger setting at press time, except that a single-press dock
+    // must swallow the press so the guest does not also pause. That part
+    // is fixed when the guest window appears, matching "settings apply
+    // next time you enter a guest".
+    NSString *trigger = TVPopupSettings()[@"trigger"];
+    UILongPressGestureRecognizer *hold = [[UILongPressGestureRecognizer alloc]
+        initWithTarget:TVRemoteReturn.shared action:@selector(toggleDock:)];
+    hold.allowedPressTypes = @[@(UIPressTypePlayPause)];
+    hold.minimumPressDuration = 2;
+    hold.cancelsTouchesInView = NO;
+    [window addGestureRecognizer:hold];
+    UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc]
+        initWithTarget:TVRemoteReturn.shared action:@selector(toggleDock:)];
+    tap.allowedPressTypes = @[@(UIPressTypePlayPause)];
+    tap.cancelsTouchesInView = ![trigger isEqualToString:@"longPress"];
+    [window addGestureRecognizer:tap];
+    objc_setAssociatedObject(window, @selector(tv_makeKeyAndVisible), @[hold, tap],
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 @implementation UIWindow(TVContainerRemote)
 - (void)tv_makeKeyAndVisible {

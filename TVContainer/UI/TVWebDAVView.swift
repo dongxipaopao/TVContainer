@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The Install tab's WebDAV section: a one-time server form (address,
+/// Section 2 of the Install from… page: a one-time server form (address,
 /// username, password, starting folder, self-signed toggle), then a folder
 /// browser. Choosing a file downloads it and installs it through the same
 /// pipeline as every other source; the one status line under the section
@@ -16,8 +16,7 @@ struct TVWebDAVView: View {
     @State private var formLoaded = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 24) {
-            Label("Install from WebDAV", systemImage: "server.rack").font(.title2.bold())
+        VStack(alignment: .leading, spacing: 20) {
             if model.phase == .setup || model.editingServer {
                 form
             } else {
@@ -97,7 +96,7 @@ struct TVWebDAVView: View {
                     }
                 }
             }
-            .frame(maxHeight: 420)
+            .frame(maxHeight: 380)
             .focusSection()
         }
     }

@@ -10,8 +10,7 @@ struct TVHomeView: View {
     var body: some View {
         TabView(selection: $selectedTab) {
             TVAppsView(showProjects: $showProjects).tabItem { Label("Apps", systemImage: "square.grid.2x2") }.tag(0)
-            TVInstallView(url: $installURL).tabItem { Label("Install from URL", systemImage: "arrow.down.circle") }.tag(1)
-            TVDropzoneView().tabItem { Label("Phone Upload", systemImage: "qrcode.viewfinder") }.tag(3)
+            TVInstallView(url: $installURL).tabItem { Label("Install from…", systemImage: "arrow.down.circle") }.tag(1)
             TVSettingsView().tabItem { Label("Settings", systemImage: "gearshape") }.tag(2)
 #if DEBUG
             TVCrashLogsView().tabItem { Label("Logs", systemImage: "doc.text.magnifyingglass") }.tag(4)
@@ -89,7 +88,7 @@ struct TVAppsView: View {
                         VStack(spacing: 24) {
                             Image(systemName: "appletv").font(.system(size: 80))
                             Text("Make room for your apps").font(.title2.bold())
-                            Text("Import a signing certificate in Settings, then choose Install from URL.")
+                            Text("Import a signing certificate in Settings, then choose Install from….")
                                 .foregroundStyle(.secondary).multilineTextAlignment(.center)
                         }.frame(maxWidth: .infinity, minHeight: 360)
                     } else {
@@ -138,7 +137,7 @@ struct TVAppDetailView: View {
                     .focused($launchFocused).disabled(library.busy)
                 Button("Delete App", systemImage: "trash", role: .destructive) { pendingDeletion = app }.disabled(library.busy)
             }
-            Text("Press Play/Pause to launch. Inside a guest app, hold Play/Pause for two seconds to return to TVContainer.")
+            Text("Press Play/Pause to launch. Inside a guest app, hold Play/Pause for two seconds to open the popup menu (customize it in Settings).")
                 .font(.callout).foregroundStyle(.secondary).frame(maxWidth: 1000, alignment: .leading)
         }
         .padding(80).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
@@ -186,24 +185,72 @@ struct TVOperationStatus: View {
     }
 }
 
+/// The Install from… page: the three install sources stacked vertically in
+/// one column — 1 QR Scan, 2 WebDAV, 3 URL — each in its own card.
 struct TVInstallView: View {
     @EnvironmentObject private var library: TVLibrary
     @Binding var url: String
     var body: some View {
-        VStack(alignment: .leading, spacing: 32) {
-            TVWebDAVView()
-            Label("Install from URL", systemImage: "arrow.down.circle").font(.largeTitle.bold())
-            Text("Enter a direct download link to a decrypted tvOS IPA, or a ZIP containing one IPA.").foregroundStyle(.secondary)
-            TextField("https://example.com/app.ipa", text: $url)
-                .textInputAutocapitalization(.never).autocorrectionDisabled().disabled(library.busy)
-            Button("Download and Install", systemImage: "arrow.down.to.line") { library.install(url) }
-                .disabled(library.busy || url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            if !library.certificateInstalled {
-                Label("Import a signing certificate in Settings before installing apps.", systemImage: "key").foregroundStyle(.orange)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 28) {
+                Label("Install from…", systemImage: "arrow.down.circle").font(.title.bold())
+                TVInstallSection(number: 1, title: "QR Scan", icon: "qrcode.viewfinder") {
+                    TVDropzoneView()
+                }
+                TVInstallSection(number: 2, title: "WebDAV", icon: "server.rack") {
+                    TVWebDAVView()
+                }
+                TVInstallSection(number: 3, title: "URL", icon: "link") {
+                    VStack(alignment: .leading, spacing: 20) {
+                        Text("Enter a direct download link to a decrypted tvOS IPA, or a ZIP containing one IPA.")
+                            .font(.callout).foregroundStyle(.secondary)
+                        TextField("https://example.com/app.ipa", text: $url)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled().disabled(library.busy)
+                        Button("Download and Install", systemImage: "arrow.down.to.line") { library.install(url) }
+                            .disabled(library.busy || url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        if !library.certificateInstalled {
+                            Label("Import a signing certificate in Settings before installing apps.", systemImage: "key")
+                                .font(.callout).foregroundStyle(.orange)
+                        }
+                        TVOperationStatus()
+                    }
+                }
             }
-            TVOperationStatus()
-            Spacer()
-        }.padding(80).frame(maxWidth: 1400, maxHeight: .infinity, alignment: .topLeading)
+            .padding(.horizontal, 64).padding(.vertical, 48)
+            .frame(maxWidth: 1600, alignment: .leading)
+        }
+    }
+}
+
+private struct TVInstallSection<Content: View>: View {
+    let number: Int
+    let title: String
+    let icon: String
+    let content: Content
+
+    init(number: Int, title: String, icon: String, @ViewBuilder content: () -> Content) {
+        self.number = number
+        self.title = title
+        self.icon = icon
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            HStack(spacing: 16) {
+                Text("\(number)")
+                    .font(.headline.bold())
+                    .frame(width: 44, height: 44)
+                    .background(.blue.opacity(0.85), in: Circle())
+                    .foregroundStyle(.white)
+                Label(title, systemImage: icon).font(.title3.bold()).accessibilityAddTraits(.isHeader)
+            }
+            content
+        }
+        .padding(32)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24))
+        .focusSection()
     }
 }
 
@@ -213,6 +260,15 @@ struct TVSettingsView: View {
     @State private var certificateURL = ""
     @State private var password = ""
     @State private var confirmRemove = false
+    // Popup menu (guest switcher dock) preferences. TVRemoteHooks reads the
+    // same keys from the shared defaults when a guest starts, so changes
+    // apply the next time a guest is entered.
+    @AppStorage("tvPopup.edge") private var popupEdge = "right"
+    @AppStorage("tvPopup.labelMode") private var popupLabelMode = "iconText"
+    @AppStorage("tvPopup.iconSize") private var popupIconSize = "medium"
+    @AppStorage("tvPopup.barWidth") private var popupBarWidth = "medium"
+    @AppStorage("tvPopup.visibleCount") private var popupVisibleCount = 5
+    @AppStorage("tvPopup.trigger") private var popupTrigger = "longPress"
     private var versionText: String {
         let info = Bundle.main.infoDictionary
         let version = info?["CFBundleShortVersionString"] as? String
@@ -250,6 +306,44 @@ struct TVSettingsView: View {
                             }
                         }
                         TVOperationStatus()
+                    }
+                    TVSettingsGroup("Popup Menu", icon: "dock.rectangle") {
+                        Text("Inside a guest app, Play/Pause opens a floating dock along one edge of the screen to switch apps or return to TVContainer. Changes apply the next time you enter a guest.")
+                            .font(.callout).foregroundStyle(.secondary)
+                        Picker("Edge", selection: $popupEdge) {
+                            Text("Left").tag("left")
+                            Text("Right").tag("right")
+                            Text("Top").tag("top")
+                            Text("Bottom").tag("bottom")
+                        }.pickerStyle(.segmented)
+                        Picker("Show", selection: $popupLabelMode) {
+                            Text("Icon only").tag("icon")
+                            Text("Icon + name").tag("iconText")
+                        }.pickerStyle(.segmented)
+                        Picker("Icon size", selection: $popupIconSize) {
+                            Text("Small").tag("small")
+                            Text("Medium").tag("medium")
+                            Text("Large").tag("large")
+                        }.pickerStyle(.segmented)
+                        Picker("Bar width", selection: $popupBarWidth) {
+                            Text("Narrow").tag("narrow")
+                            Text("Medium").tag("medium")
+                            Text("Wide").tag("wide")
+                        }.pickerStyle(.segmented)
+                        Picker("Visible items", selection: $popupVisibleCount) {
+                            ForEach(3...8, id: \.self) { count in
+                                Text("\(count)").tag(count)
+                            }
+                        }.pickerStyle(.segmented)
+                        Text("Items beyond the visible count scroll into view as you move focus along the dock.")
+                            .font(.callout).foregroundStyle(.secondary)
+                        Picker("Open with", selection: $popupTrigger) {
+                            Text("Hold 2s").tag("longPress")
+                            Text("Single press").tag("single")
+                            Text("Both").tag("both")
+                        }.pickerStyle(.segmented)
+                        Text("Single press takes over the guest's own Play/Pause button (for example a video player's pause). Hold 2s leaves it to the guest.")
+                            .font(.callout).foregroundStyle(.secondary)
                     }
                     TVSettingsGroup("Local Storage", icon: "internaldrive") {
                         Text("tvOS may purge cached apps and guest data when storage is low. Keep your original IPAs and back up important guest data outside Apple TV.").foregroundStyle(.secondary)
