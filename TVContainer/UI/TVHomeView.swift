@@ -226,6 +226,7 @@ struct TVAppsView: View {
     @State private var detailFolderID: String?
     @State private var renameText = ""
     @FocusState private var renameFocused: Bool
+    @State private var isVisible = false
 
     private var appByID: [String: TVGuest] {
         Dictionary(uniqueKeysWithValues: library.apps.map { ($0.id, $0) })
@@ -282,6 +283,7 @@ struct TVAppsView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
+                ScrollViewReader { proxy in
                 ScrollView {
                     // Eager rows, not LazyVGrid: lazy rows below the fold are
                     // never materialised, leaving the focus engine no tile to
@@ -301,15 +303,27 @@ struct TVAppsView: View {
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 90)
-                    // Keep the first row clear of the floating tab bar so
-                    // focus can travel between the bar and the grid.
-                    .padding(.top, 170)
+                    // 4×400 tiles + 3×40 spacing = 1720; 60pt sides keep
+                    // the row inside the 1920pt screen with room for the
+                    // focus lift. The top inset keeps the first row fully
+                    // below the floating tab bar.
+                    .padding(.horizontal, 60)
+                    .padding(.top, 190)
                     .padding(.bottom, 96)
-                    .focusSection()
                 }
-                .defaultFocus($focusedID, layout.items.first?.id)
+                .scrollBounceBehavior(.basedOnSize)
                 .disabled(openFolderID != nil || renamingFolderID != nil || detailFolderID != nil)
+                .onChange(of: focusedID) { _, newID in
+                    guard let newID,
+                          let index = layout.items.firstIndex(where: { $0.id == newID }) else { return }
+                    withAnimation(.easeInOut(duration: 0.3)) {
+                        // First row: keep it under the tab bar instead of
+                        // scrolling it to the very top edge.
+                        proxy.scrollTo(newID, anchor: index < TVHomeTileMetrics.columns
+                                       ? UnitPoint(x: 0.5, y: 0.32) : .center)
+                    }
+                }
+                }
             }
             if editing {
                 VStack {
@@ -335,12 +349,24 @@ struct TVAppsView: View {
         }
         .animation(.easeInOut(duration: 0.25), value: editing)
         .animation(.easeInOut(duration: 0.25), value: openFolderID)
-        .onAppear { layout.reconcile(apps: library.apps) }
+        .onAppear {
+            isVisible = true
+            layout.reconcile(apps: library.apps)
+            // Land focus on a tile deterministically. defaultFocus lost
+            // the race with the TabView's tab bar on device, leaving
+            // focus stranded in the bar with no way down into the grid.
+            if focusedID == nil || !layout.items.contains(where: { $0.id == focusedID }) {
+                focusedID = layout.items.first?.id
+            }
+        }
+        .onDisappear { isVisible = false }
         .onChange(of: library.apps.map(\.id)) { _, _ in
             layout.reconcile(apps: library.apps)
             if openFolderID != nil, openFolder == nil { openFolderID = nil }
             if let focusedID, !layout.items.contains(where: { $0.id == focusedID }) {
                 self.focusedID = layout.items.first?.id
+            } else if focusedID == nil, isVisible {
+                focusedID = layout.items.first?.id
             }
         }
         .onChange(of: editing) { _, isEditing in
@@ -356,7 +382,7 @@ struct TVAppsView: View {
         .modifier(TVHomeCommands(editing: editing,
                                  carrying: carriedID != nil,
                                  overlayOpen: openFolderID != nil || renamingFolderID != nil || detailFolderID != nil,
-                                 move: handleMove,
+                                 move: handleMoveCommand,
                                  exit: handleExit))
         .modifier(TVDeleteAppConfirmation(app: $pendingDeletion) { deleted in
             layout.removeApp(deleted.id)
@@ -377,12 +403,14 @@ struct TVAppsView: View {
                     TVFolderCard(name: item.name ?? "文件夹",
                                  apps: (item.appIDs ?? []).compactMap { appByID[$0] },
                                  showName: focusedID == item.id || carriedID == item.id,
+                                 focused: focusedID == item.id,
                                  rotation: jiggleRotation(item: item, index: index),
                                  lifted: carriedID == item.id,
                                  stackTarget: stackCandidateID == item.id)
                 } else if let app = appByID[item.id] {
                     TVGuestCard(app: app,
                                 showName: focusedID == item.id || carriedID == item.id,
+                                focused: focusedID == item.id,
                                 rotation: jiggleRotation(item: item, index: index),
                                 lifted: carriedID == item.id,
                                 stackTarget: stackCandidateID == item.id)
@@ -399,8 +427,11 @@ struct TVAppsView: View {
                 }
             }
         }
-        .buttonStyle(.card)
+        // Plain style: .card wraps the whole label — name strip included —
+        // in a material plate, which reads as a dark bar under every tile.
+        .buttonStyle(.plain)
         .focused($focusedID, equals: item.id)
+        .id(item.id)
         .disabled(library.busy || library.launchingName != nil)
         .contextMenu { tileMenu(item) }
     }
@@ -459,9 +490,10 @@ struct TVAppsView: View {
                           HStack(alignment: .top, spacing: TVHomeTileMetrics.columnSpacing) {
                             ForEach(Array(apps[rowStart..<min(rowStart + 3, apps.count)])) { app in
                             Button { library.launch(app) } label: {
-                                TVGuestCard(app: app, showName: folderFocusedID == app.id)
+                                TVGuestCard(app: app, showName: folderFocusedID == app.id,
+                                            focused: folderFocusedID == app.id)
                             }
-                            .buttonStyle(.card)
+                            .buttonStyle(.plain)
                             .focused($folderFocusedID, equals: app.id)
                             .disabled(library.busy || library.launchingName != nil)
                             .contextMenu {
@@ -491,7 +523,6 @@ struct TVAppsView: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.vertical, 12)
-                    .focusSection()
                 }
             }
             .padding(56)
@@ -627,6 +658,54 @@ struct TVAppsView: View {
     /// neighbour highlights it as a stack target (select creates/adds to a
     /// folder), pressing the same direction again swaps places to reorder.
     /// Carried folders swap immediately since they cannot stack.
+    /// Directional presses are handled manually instead of trusting the
+    /// focus engine's geometry search, which on device could not travel
+    /// between the floating tab bar and the grid (focus stayed stranded
+    /// at the top). Moving up from the first row releases focus to the
+    /// tab bar; the grid is entered again by moving down from the bar,
+    /// which the geometry (first row fully below the bar, no focus
+    /// section trapping movement) now allows.
+    private func handleMoveCommand(_ direction: MoveCommandDirection) {
+        if editing, carriedID != nil {
+            handleMove(direction)
+        } else {
+            moveFocus(direction)
+        }
+    }
+
+    private func moveFocus(_ direction: MoveCommandDirection) {
+        guard let focusedID,
+              let index = layout.items.firstIndex(where: { $0.id == focusedID }) else {
+            self.focusedID = layout.items.first?.id
+            return
+        }
+        let columns = TVHomeTileMetrics.columns
+        let count = layout.items.count
+        let target: Int?
+        switch direction {
+        case .left: target = index > 0 ? index - 1 : nil
+        case .right: target = index + 1 < count ? index + 1 : nil
+        case .up:
+            if index < columns {
+                self.focusedID = nil
+                return
+            }
+            target = index - columns
+        case .down:
+            if index + columns < count {
+                target = index + columns
+            } else if index / columns < (count - 1) / columns {
+                target = count - 1
+            } else {
+                target = nil
+            }
+        @unknown default: target = nil
+        }
+        if let target, layout.items.indices.contains(target) {
+            self.focusedID = layout.items[target].id
+        }
+    }
+
     private func handleMove(_ direction: MoveCommandDirection) {
         guard editing, let carriedID,
               let carriedIndex = layout.items.firstIndex(where: { $0.id == carriedID }) else { return }
@@ -699,10 +778,13 @@ struct TVAppsView: View {
     }
 }
 
-/// Installs move/exit command handlers only while edit mode or an overlay
-/// actually needs them. Passing a nil handler to onMoveCommand/onExitCommand
-/// still intercepts the remote's directional presses on tvOS, which froze
-/// focus movement on the Apps page.
+/// Directional presses on the grid are always handled manually (see
+/// handleMoveCommand) — the focus engine's geometry search stranded
+/// focus at the top of the Apps page on device. While an overlay is
+/// open the handler is removed so the system moves focus inside the
+/// overlay. Exit is handled only in edit mode or with an overlay open.
+/// Handlers are never installed with a nil closure: on tvOS that still
+/// intercepts the remote's presses.
 private struct TVHomeCommands: ViewModifier {
     let editing: Bool
     let carrying: Bool
@@ -712,14 +794,14 @@ private struct TVHomeCommands: ViewModifier {
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        if editing && carrying {
+        if overlayOpen {
+            content.onExitCommand(perform: exit)
+        } else if editing {
             content
                 .onMoveCommand(perform: move)
                 .onExitCommand(perform: exit)
-        } else if editing || overlayOpen {
-            content.onExitCommand(perform: exit)
         } else {
-            content
+            content.onMoveCommand(perform: move)
         }
     }
 }

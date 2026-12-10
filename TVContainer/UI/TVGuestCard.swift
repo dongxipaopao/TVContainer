@@ -14,11 +14,13 @@ enum TVHomeTileMetrics {
 }
 
 /// A tvOS Home Screen style tile: 400×240 artwork with the app name shown
-/// only while the tile is focused (or lifted in edit mode). The card button
-/// style supplies the focus lift and shadow.
+/// only while the tile is focused (or lifted in edit mode). The name is
+/// bare text with a shadow — no plate behind it — and the focus lift is
+/// applied to the artwork only, so nothing draws a bar under the tile.
 struct TVGuestCard: View {
     let app: TVGuest
     var showName: Bool = false
+    var focused: Bool = false
     var rotation: Double = 0
     var lifted: Bool = false
     var stackTarget: Bool = false
@@ -32,10 +34,14 @@ struct TVGuestCard: View {
                             .strokeBorder(.white, lineWidth: 6)
                     }
                 }
-                .shadow(color: .black.opacity(lifted ? 0.55 : 0.28),
-                        radius: lifted ? 28 : 14, y: lifted ? 16 : 8)
+                .scaleEffect(focused && !lifted ? 1.05 : 1)
+                .shadow(color: .black.opacity(lifted ? 0.55 : (focused ? 0.5 : 0.28)),
+                        radius: lifted ? 28 : (focused ? 24 : 14),
+                        y: lifted ? 16 : (focused ? 12 : 8))
             Text(app.name)
                 .font(.headline.weight(.semibold))
+                .foregroundStyle(.white)
+                .shadow(color: .black.opacity(0.85), radius: 8, y: 2)
                 .lineLimit(1)
                 .frame(width: TVHomeTileMetrics.artworkWidth, height: 34)
                 .opacity(showName ? 1 : 0)
@@ -45,6 +51,7 @@ struct TVGuestCard: View {
         .scaleEffect(lifted ? 1.06 : 1)
         .animation(.easeOut(duration: 0.18), value: showName)
         .animation(.easeOut(duration: 0.18), value: lifted)
+        .animation(.easeOut(duration: 0.18), value: focused)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(app.name)
     }
@@ -83,6 +90,7 @@ struct TVFolderCard: View {
     let name: String
     let apps: [TVGuest]
     var showName: Bool = false
+    var focused: Bool = false
     var rotation: Double = 0
     var lifted: Bool = false
     var stackTarget: Bool = false
@@ -125,10 +133,14 @@ struct TVFolderCard: View {
                         .strokeBorder(.white, lineWidth: 6)
                 }
             }
-            .shadow(color: .black.opacity(lifted ? 0.55 : 0.28),
-                    radius: lifted ? 28 : 14, y: lifted ? 16 : 8)
+            .scaleEffect(focused && !lifted ? 1.05 : 1)
+            .shadow(color: .black.opacity(lifted ? 0.55 : (focused ? 0.5 : 0.28)),
+                    radius: lifted ? 28 : (focused ? 24 : 14),
+                    y: lifted ? 16 : (focused ? 12 : 8))
             Text(name)
                 .font(.headline.weight(.semibold))
+                .foregroundStyle(.white)
+                .shadow(color: .black.opacity(0.85), radius: 8, y: 2)
                 .lineLimit(1)
                 .frame(width: TVHomeTileMetrics.artworkWidth, height: 34)
                 .opacity(showName ? 1 : 0)
@@ -138,6 +150,7 @@ struct TVFolderCard: View {
         .scaleEffect(lifted ? 1.06 : 1)
         .animation(.easeOut(duration: 0.18), value: showName)
         .animation(.easeOut(duration: 0.18), value: lifted)
+        .animation(.easeOut(duration: 0.18), value: focused)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(name), folder, \(apps.count) apps")
     }

@@ -64,3 +64,7 @@ TVContainer is based on [LiveContainer](https://github.com/LiveContainer/LiveCon
 - [CFastFind](https://github.com/pinauten/PatchfinderUtils/blob/master/Sources/CFastFind/CFastFind.c) by LinusHenze ([MIT license](https://github.com/pinauten/PatchfinderUtils/blob/master/LICENSE)).
 - [litehook](https://github.com/opa334/litehook) ([MIT license](https://github.com/opa334/litehook/blob/main/LICENSE)).
 - [ZSign](https://github.com/zhlynn/zsign) by zhlynn, using the version modified for [Feather](https://github.com/khcrysalis/Feather) and LiveContainer.
+
+## 1.0.19
+
+Apps page focus is driven manually (directional presses move between tiles, up from the first row returns to the tab bar) after the focus engine stranded focus at the top on device; tile names are bare text with no plate behind them.
