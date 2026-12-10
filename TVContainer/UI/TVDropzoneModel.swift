@@ -134,15 +134,15 @@ final class TVDropzoneModel: ObservableObject {
         phase = .installing
         statusText = "Signing & installing — \(filename)"
         do {
-            let name = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<String, Error>) in
-                TVInstaller.incomingAppName(file) { name, error in
+            let incoming = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<(name: String, isUpdate: Bool), Error>) in
+                TVInstaller.incomingAppInfo(file) { name, isUpdate, error in
                     if let error { continuation.resume(throwing: error) }
-                    else if let name { continuation.resume(returning: name) }
+                    else if let name { continuation.resume(returning: (name, isUpdate)) }
                     else { continuation.resume(throwing: TVTransferFailure("The IPA contains no readable app.")) }
                 }
             }
-            let displayName = TVTransferProtocol.displayName(name)
-            statusText = "Signing & installing — \(displayName)"
+            let displayName = TVTransferProtocol.displayName(incoming.name)
+            statusText = incoming.isUpdate ? "Updating — \(displayName)" : "Signing & installing — \(displayName)"
             UserDefaults.standard.set(true, forKey: "SigningInProgress")
             defer { UserDefaults.standard.removeObject(forKey: "SigningInProgress") }
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
@@ -153,7 +153,7 @@ final class TVDropzoneModel: ObservableObject {
             }
             library?.reload()
             phase = .done
-            statusText = "Install complete — \(displayName)"
+            statusText = incoming.isUpdate ? "Update complete — \(displayName)" : "Install complete — \(displayName)"
         } catch {
             phase = .failed
             statusText = "Failed — \(error.localizedDescription)"

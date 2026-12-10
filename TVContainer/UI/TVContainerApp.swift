@@ -85,6 +85,10 @@ final class TVLibrary: ObservableObject {
             guard await self.confirmLargeInstallation(size: size, name: url.lastPathComponent) else { throw CancellationError() }
             try Task.checkCancellation()
             self.status = "Preparing and signing app…"
+            let isUpdate = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+                TVInstaller.incomingAppInfo(file) { _, isUpdate, _ in continuation.resume(returning: isUpdate) }
+            }
+            if isUpdate { self.status = "Updating app…" }
             UserDefaults.standard.set(true, forKey: "SigningInProgress")
             defer { UserDefaults.standard.removeObject(forKey: "SigningInProgress") }
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
@@ -94,7 +98,7 @@ final class TVLibrary: ObservableObject {
                 }
             }
             self.reload()
-            self.status = "App installed. Open Apps to launch it."
+            self.status = isUpdate ? "App updated. Open Apps to launch it." : "App installed. Open Apps to launch it."
         }
     }
 
