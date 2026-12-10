@@ -197,6 +197,7 @@ struct TVInstallView: View {
                 Label("Import a signing certificate in Settings before installing apps.", systemImage: "key").foregroundStyle(.orange)
             }
             TVOperationStatus()
+            TVWebDAVView()
             Spacer()
         }.padding(80).frame(maxWidth: 1400, maxHeight: .infinity, alignment: .topLeading)
     }
