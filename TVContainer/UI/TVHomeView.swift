@@ -8,7 +8,7 @@ struct TVHomeView: View {
     var body: some View {
         TabView(selection: $selectedTab) {
             TVAppsView().tabItem { Label("应用", systemImage: "square.grid.2x2") }.tag(0)
-            TVInstallView(url: $installURL).tabItem { Label("Install from…", systemImage: "arrow.down.circle") }.tag(1)
+            TVInstallView(url: $installURL).tabItem { Label("安装", systemImage: "arrow.down.circle") }.tag(1)
             TVSettingsView().tabItem { Label("设置", systemImage: "gearshape") }.tag(2)
 #if DEBUG
             TVCrashLogsView().tabItem { Label("日志", systemImage: "doc.text.magnifyingglass") }.tag(4)
@@ -266,6 +266,10 @@ struct TVAppsView: View {
         return "用遥控器移动 · 再按确认放下 · 按菜单键完成"
     }
 
+    private var rowStarts: [Int] {
+        Array(stride(from: 0, to: layout.items.count, by: TVHomeTileMetrics.columns))
+    }
+
     var body: some View {
         ZStack {
             backdrop
@@ -273,24 +277,38 @@ struct TVAppsView: View {
                 VStack(spacing: 24) {
                     Image(systemName: "appletv").font(.system(size: 90))
                     Text("为你的应用腾个位置").font(.title2.bold())
-                    Text("先在「设置」里导入签名证书，再到 Install from… 安装应用。")
+                    Text("先在「设置」里导入签名证书，再到「安装」页安装应用。")
                         .foregroundStyle(.secondary).multilineTextAlignment(.center)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
-                    LazyVGrid(columns: Array(repeating: GridItem(.fixed(TVHomeTileMetrics.artworkWidth),
-                                                                 spacing: TVHomeTileMetrics.columnSpacing),
-                                              count: TVHomeTileMetrics.columns),
-                              spacing: TVHomeTileMetrics.rowSpacing) {
-                        ForEach(Array(layout.items.enumerated()), id: \.element.id) { index, item in
-                            tile(item, index: index)
+                    // Eager rows, not LazyVGrid: lazy rows below the fold are
+                    // never materialised, leaving the focus engine no tile to
+                    // move down to, so the grid cannot scroll. Guest counts
+                    // are small enough to build every tile up front.
+                    VStack(alignment: .leading, spacing: TVHomeTileMetrics.rowSpacing) {
+                        ForEach(rowStarts, id: \.self) { rowStart in
+                            HStack(alignment: .top, spacing: TVHomeTileMetrics.columnSpacing) {
+                                ForEach(rowStart..<min(rowStart + TVHomeTileMetrics.columns,
+                                                       layout.items.count), id: \.self) { index in
+                                    tile(layout.items[index], index: index)
+                                }
+                                if layout.items.count - rowStart < TVHomeTileMetrics.columns {
+                                    Spacer(minLength: 0)
+                                }
+                            }
                         }
                     }
-                    .padding(.horizontal, 100)
-                    .padding(.top, 84)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 90)
+                    // Keep the first row clear of the floating tab bar so
+                    // focus can travel between the bar and the grid.
+                    .padding(.top, 170)
                     .padding(.bottom, 96)
+                    .focusSection()
                 }
+                .defaultFocus($focusedID, layout.items.first?.id)
                 .disabled(openFolderID != nil || renamingFolderID != nil || detailFolderID != nil)
             }
             if editing {
@@ -335,8 +353,11 @@ struct TVAppsView: View {
                 withAnimation(.easeOut(duration: 0.15)) { jiggle = false }
             }
         }
-        .onMoveCommand(perform: editing && carriedID != nil ? { handleMove($0) } : nil)
-        .onExitCommand(perform: editing || openFolderID != nil || renamingFolderID != nil || detailFolderID != nil ? { handleExit() } : nil)
+        .modifier(TVHomeCommands(editing: editing,
+                                 carrying: carriedID != nil,
+                                 overlayOpen: openFolderID != nil || renamingFolderID != nil || detailFolderID != nil,
+                                 move: handleMove,
+                                 exit: handleExit))
         .modifier(TVDeleteAppConfirmation(app: $pendingDeletion) { deleted in
             layout.removeApp(deleted.id)
             if openFolderID != nil, openFolder == nil { openFolderID = nil }
@@ -433,11 +454,10 @@ struct TVAppsView: View {
                     Button("关闭", systemImage: "xmark") { openFolderID = nil }
                 }
                 ScrollView {
-                    LazyVGrid(columns: Array(repeating: GridItem(.fixed(TVHomeTileMetrics.artworkWidth),
-                                                                 spacing: TVHomeTileMetrics.columnSpacing),
-                                              count: 3),
-                              spacing: TVHomeTileMetrics.rowSpacing) {
-                        ForEach(apps) { app in
+                    VStack(alignment: .leading, spacing: TVHomeTileMetrics.rowSpacing) {
+                        ForEach(Array(stride(from: 0, to: apps.count, by: 3)), id: \.self) { rowStart in
+                          HStack(alignment: .top, spacing: TVHomeTileMetrics.columnSpacing) {
+                            ForEach(Array(apps[rowStart..<min(rowStart + 3, apps.count)])) { app in
                             Button { library.launch(app) } label: {
                                 TVGuestCard(app: app, showName: folderFocusedID == app.id)
                             }
@@ -464,9 +484,14 @@ struct TVAppsView: View {
                                 .disabled(library.busy)
                                 Button("App 信息", systemImage: "exclamationmark.circle") { detailApp = app }
                             }
+                            }
+                            if apps.count - rowStart < 3 { Spacer(minLength: 0) }
+                          }
                         }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.vertical, 12)
+                    .focusSection()
                 }
             }
             .padding(56)
@@ -674,6 +699,31 @@ struct TVAppsView: View {
     }
 }
 
+/// Installs move/exit command handlers only while edit mode or an overlay
+/// actually needs them. Passing a nil handler to onMoveCommand/onExitCommand
+/// still intercepts the remote's directional presses on tvOS, which froze
+/// focus movement on the Apps page.
+private struct TVHomeCommands: ViewModifier {
+    let editing: Bool
+    let carrying: Bool
+    let overlayOpen: Bool
+    let move: (MoveCommandDirection) -> Void
+    let exit: () -> Void
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if editing && carrying {
+            content
+                .onMoveCommand(perform: move)
+                .onExitCommand(perform: exit)
+        } else if editing || overlayOpen {
+            content.onExitCommand(perform: exit)
+        } else {
+            content
+        }
+    }
+}
+
 struct TVAppDetailView: View {
     let app: TVGuest
     @EnvironmentObject private var library: TVLibrary
@@ -746,7 +796,7 @@ struct TVOperationStatus: View {
     }
 }
 
-/// The Install from… page: the three install sources stacked vertically in
+/// The Install page: the three install sources stacked vertically in
 /// one column — 1 QR Scan, 2 WebDAV, 3 URL — each in its own card.
 struct TVInstallView: View {
     @EnvironmentObject private var library: TVLibrary
@@ -754,7 +804,7 @@ struct TVInstallView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
-                Label("Install from…", systemImage: "arrow.down.circle").font(.title.bold())
+                Label("安装", systemImage: "arrow.down.circle").font(.title.bold())
                 TVInstallSection(number: 1, title: "扫码安装", icon: "qrcode.viewfinder") {
                     TVDropzoneView()
                 }

@@ -42,7 +42,9 @@ tiles jiggle, a selected tile can be carried with the remote to reorder
 (press a direction twice to swap) or stacked onto another app to create a
 folder — and the app info item (exclamation-mark-in-circle) last. Ordering
 and folders persist in UserDefaults; folders can be renamed, opened,
-dissolved, and apps moved back out of them.
+dissolved, and apps moved back out of them. Tiles are built eagerly in
+rows (not a lazy grid) so the focus engine can always move down and scroll
+the page, and the first row sits clear of the floating tab bar.
 
 ## Use
 
@@ -60,7 +62,7 @@ for the SideTVStore handshake and exact wire framing.
 
 1. Open Settings and enter a direct P12 certificate download URL and its password.
    The identity is validated and saved in the device Keychain.
-2. Open Install from URL and enter a direct download link to a decrypted tvOS IPA.
+2. Open the Install tab (安装) and enter and enter a direct download link to a decrypted tvOS IPA.
    ZIP downloads containing one IPA are also supported, including `.ipa.zip`.
 3. Select an app tile to launch it directly (long-press for Edit Home Screen, Delete, and App Info).
 4. Inside a guest, hold Play/Pause for two seconds to request a return to the library.
