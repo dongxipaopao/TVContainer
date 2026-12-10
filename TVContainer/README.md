@@ -113,7 +113,12 @@ The iOS LiveProcess mmap workaround and chained-fixup exception workaround use
 Mach APIs unavailable on tvOS and are excluded. Apps needing that chained-fixup
 workaround are rejected with an explanation. The launcher checks both known
 system relaunch selectors and leaves the selected guest queued for a manual
-close/reopen if the system does not permit automatic relaunch.
+close/reopen if the system does not permit automatic relaunch. Since 1.0.20
+the relaunch mirrors upstream LiveContainer: several open requests (each
+carrying a `tvcontainer://relaunch` payload URL) are fired up front and the
+process terminates inside the first completion, so requests still pending
+with LaunchServices start a fresh process straight into the selected guest
+instead of dropping to the tvOS home screen.
 
 tvOS permits purgeable local cache storage. Apps and containers live under
 `Library/Caches/TVContainer/Documents`; they can be removed by tvOS when storage
