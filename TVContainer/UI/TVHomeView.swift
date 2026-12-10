@@ -7,11 +7,11 @@ struct TVHomeView: View {
     @State private var installURL = ""
     var body: some View {
         TabView(selection: $selectedTab) {
-            TVAppsView().tabItem { Label("Apps", systemImage: "square.grid.2x2") }.tag(0)
+            TVAppsView().tabItem { Label("应用", systemImage: "square.grid.2x2") }.tag(0)
             TVInstallView(url: $installURL).tabItem { Label("Install from…", systemImage: "arrow.down.circle") }.tag(1)
-            TVSettingsView().tabItem { Label("Settings", systemImage: "gearshape") }.tag(2)
+            TVSettingsView().tabItem { Label("设置", systemImage: "gearshape") }.tag(2)
 #if DEBUG
-            TVCrashLogsView().tabItem { Label("Logs", systemImage: "doc.text.magnifyingglass") }.tag(4)
+            TVCrashLogsView().tabItem { Label("日志", systemImage: "doc.text.magnifyingglass") }.tag(4)
 #endif
         }
         .overlay {
@@ -28,7 +28,7 @@ struct TVHomeView: View {
         }
         .animation(.easeOut(duration: 0.2), value: library.launchingName)
         .alert("TVContainer", isPresented: Binding(get: { library.error != nil }, set: { if !$0 { library.error = nil } })) {
-            Button("OK") { library.error = nil }
+            Button("确定") { library.error = nil }
         } message: { Text(library.error ?? "") }
         .onOpenURL { url in
             if let folder = TVTopShelfLaunchFolder(url) {
@@ -85,7 +85,7 @@ final class TVHomeLayoutStore: ObservableObject {
             if item.isFolder {
                 let members = (item.appIDs ?? []).filter { valid.contains($0) && seen.insert($0).inserted }
                 if members.count >= 2 {
-                    result.append(.folder(id: item.id, name: item.name ?? "Folder", appIDs: members))
+                    result.append(.folder(id: item.id, name: item.name ?? "文件夹", appIDs: members))
                 } else if let only = members.first {
                     result.append(.app(only))
                 }
@@ -121,7 +121,7 @@ final class TVHomeLayoutStore: ObservableObject {
         if target.isFolder {
             var members = target.appIDs ?? []
             if !members.contains(carriedID) { members.append(carriedID) }
-            next[targetIndex] = .folder(id: target.id, name: target.name ?? "Folder", appIDs: members)
+            next[targetIndex] = .folder(id: target.id, name: target.name ?? "文件夹", appIDs: members)
             items = next
             save()
             return target.id
@@ -158,7 +158,7 @@ final class TVHomeLayoutStore: ObservableObject {
         members.removeAll { $0 == appID }
         var replacement: [TVHomeItem]
         if members.count >= 2 {
-            replacement = [.folder(id: folderID, name: items[index].name ?? "Folder", appIDs: members), .app(appID)]
+            replacement = [.folder(id: folderID, name: items[index].name ?? "文件夹", appIDs: members), .app(appID)]
         } else if let only = members.first {
             replacement = [.app(only), .app(appID)]
         } else {
@@ -174,7 +174,7 @@ final class TVHomeLayoutStore: ObservableObject {
             if item.isFolder {
                 let members = (item.appIDs ?? []).filter { $0 != appID }
                 if members.count >= 2 {
-                    result.append(.folder(id: item.id, name: item.name ?? "Folder", appIDs: members))
+                    result.append(.folder(id: item.id, name: item.name ?? "文件夹", appIDs: members))
                 } else if let only = members.first {
                     result.append(.app(only))
                 }
@@ -190,10 +190,10 @@ final class TVHomeLayoutStore: ObservableObject {
 
     private func defaultFolderName() -> String {
         let existing = Set(items.filter(\.isFolder).compactMap(\.name))
-        if !existing.contains("Folder") { return "Folder" }
+        if !existing.contains("文件夹") { return "文件夹" }
         var number = 2
-        while existing.contains("Folder \(number)") { number += 1 }
-        return "Folder \(number)"
+        while existing.contains("文件夹 \(number)") { number += 1 }
+        return "文件夹 \(number)"
     }
 
     private func save() {
@@ -255,15 +255,15 @@ struct TVAppsView: View {
 
     private var editHint: String {
         if carriedID == nil {
-            return "Edit Home Screen — select an app to pick it up · Press Menu to finish"
+            return "编辑主屏 — 选中一个应用拿起它 · 按菜单键完成"
         }
         if let candidateID = stackCandidateID,
            let candidate = layout.items.first(where: { $0.id == candidateID }) {
             return candidate.isFolder
-                ? "Select to add to the folder · Press the same direction again to swap places"
-                : "Select to create a folder · Press the same direction again to swap places"
+                ? "按确认加入文件夹 · 再按一次同方向交换位置"
+                : "按确认创建文件夹 · 再按一次同方向交换位置"
         }
-        return "Move with the remote · Select again to drop · Press Menu to finish"
+        return "用遥控器移动 · 再按确认放下 · 按菜单键完成"
     }
 
     var body: some View {
@@ -272,8 +272,8 @@ struct TVAppsView: View {
             if library.apps.isEmpty {
                 VStack(spacing: 24) {
                     Image(systemName: "appletv").font(.system(size: 90))
-                    Text("Make room for your apps").font(.title2.bold())
-                    Text("Import a signing certificate in Settings, then choose Install from….")
+                    Text("为你的应用腾个位置").font(.title2.bold())
+                    Text("先在「设置」里导入签名证书，再到 Install from… 安装应用。")
                         .foregroundStyle(.secondary).multilineTextAlignment(.center)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -353,7 +353,7 @@ struct TVAppsView: View {
         Button { handleTap(item) } label: {
             Group {
                 if item.isFolder {
-                    TVFolderCard(name: item.name ?? "Folder",
+                    TVFolderCard(name: item.name ?? "文件夹",
                                  apps: (item.appIDs ?? []).compactMap { appByID[$0] },
                                  showName: focusedID == item.id || carriedID == item.id,
                                  rotation: jiggleRotation(item: item, index: index),
@@ -387,28 +387,28 @@ struct TVAppsView: View {
     @ViewBuilder
     private func tileMenu(_ item: TVHomeItem) -> some View {
         if editing {
-            Button("Done Editing", systemImage: "checkmark") { endEditing() }
+            Button("完成编辑", systemImage: "checkmark") { endEditing() }
             if item.isFolder {
-                Button("Rename Folder", systemImage: "pencil") { beginRename(item) }
-                Button("Dissolve Folder", systemImage: "rectangle.stack.badge.minus") {
+                Button("重命名文件夹", systemImage: "pencil") { beginRename(item) }
+                Button("解散文件夹", systemImage: "rectangle.stack.badge.minus") {
                     layout.dissolveFolder(item.id)
                 }
             }
         } else {
-            Button("Edit Home Screen", systemImage: "square.and.pencil") { startEditing(item) }
+            Button("编辑主屏", systemImage: "square.and.pencil") { startEditing(item) }
             if item.isFolder {
-                Button("Open Folder", systemImage: "folder") { open(item) }
-                Button("Rename Folder", systemImage: "pencil") { beginRename(item) }
-                Button("Dissolve Folder", systemImage: "rectangle.stack.badge.minus") {
+                Button("打开文件夹", systemImage: "folder") { open(item) }
+                Button("重命名文件夹", systemImage: "pencil") { beginRename(item) }
+                Button("解散文件夹", systemImage: "rectangle.stack.badge.minus") {
                     layout.dissolveFolder(item.id)
                 }
-                Button("Folder Info", systemImage: "exclamationmark.circle") { detailFolderID = item.id }
+                Button("文件夹信息", systemImage: "exclamationmark.circle") { detailFolderID = item.id }
             } else if let app = appByID[item.id] {
-                Button("Launch", systemImage: "play.fill") { library.launch(app) }
+                Button("启动", systemImage: "play.fill") { library.launch(app) }
                     .disabled(library.busy)
-                Button("Delete App", systemImage: "trash", role: .destructive) { pendingDeletion = app }
+                Button("卸载", systemImage: "trash", role: .destructive) { pendingDeletion = app }
                     .disabled(library.busy)
-                Button("App Info", systemImage: "exclamationmark.circle") { detailApp = app }
+                Button("App 信息", systemImage: "exclamationmark.circle") { detailApp = app }
             }
         }
     }
@@ -427,10 +427,10 @@ struct TVAppsView: View {
             Color.black.opacity(0.55).ignoresSafeArea()
             VStack(alignment: .leading, spacing: 36) {
                 HStack(spacing: 32) {
-                    Text(folder.name ?? "Folder").font(.title.bold())
+                    Text(folder.name ?? "文件夹").font(.title.bold())
                     Spacer()
-                    Button("Rename", systemImage: "pencil") { beginRename(folder) }
-                    Button("Close", systemImage: "xmark") { openFolderID = nil }
+                    Button("重命名", systemImage: "pencil") { beginRename(folder) }
+                    Button("关闭", systemImage: "xmark") { openFolderID = nil }
                 }
                 ScrollView {
                     LazyVGrid(columns: Array(repeating: GridItem(.fixed(TVHomeTileMetrics.artworkWidth),
@@ -445,24 +445,24 @@ struct TVAppsView: View {
                             .focused($folderFocusedID, equals: app.id)
                             .disabled(library.busy || library.launchingName != nil)
                             .contextMenu {
-                                Button("Edit Home Screen", systemImage: "square.and.pencil") {
+                                Button("编辑主屏", systemImage: "square.and.pencil") {
                                     openFolderID = nil
                                     startEditing(folder)
                                 }
-                                Button("Move Out of Folder", systemImage: "rectangle.portrait.and.arrow.right") {
+                                Button("移出文件夹", systemImage: "rectangle.portrait.and.arrow.right") {
                                     layout.moveOut(appID: app.id, from: folder.id)
                                     if openFolder == nil {
                                         openFolderID = nil
                                         focusedID = app.id
                                     }
                                 }
-                                Button("Launch", systemImage: "play.fill") { library.launch(app) }
+                                Button("启动", systemImage: "play.fill") { library.launch(app) }
                                     .disabled(library.busy)
-                                Button("Delete App", systemImage: "trash", role: .destructive) {
+                                Button("卸载", systemImage: "trash", role: .destructive) {
                                     pendingDeletion = app
                                 }
                                 .disabled(library.busy)
-                                Button("App Info", systemImage: "exclamationmark.circle") { detailApp = app }
+                                Button("App 信息", systemImage: "exclamationmark.circle") { detailApp = app }
                             }
                         }
                     }
@@ -484,21 +484,21 @@ struct TVAppsView: View {
         ZStack {
             Color.black.opacity(0.55).ignoresSafeArea()
             VStack(alignment: .leading, spacing: 28) {
-                Label(folder.name ?? "Folder", systemImage: "folder").font(.title.bold())
-                Text("\(apps.count) apps").foregroundStyle(.secondary)
+                Label(folder.name ?? "文件夹", systemImage: "folder").font(.title.bold())
+                Text("\(apps.count) 个应用").foregroundStyle(.secondary)
                 ForEach(apps) { app in
                     Text("\(app.name) · \(app.version)").font(.headline)
                 }
                 HStack(spacing: 36) {
-                    Button("Open Folder", systemImage: "folder") {
+                    Button("打开文件夹", systemImage: "folder") {
                         detailFolderID = nil
                         open(folder)
                     }
-                    Button("Rename Folder", systemImage: "pencil") {
+                    Button("重命名文件夹", systemImage: "pencil") {
                         detailFolderID = nil
                         beginRename(folder)
                     }
-                    Button("Close", systemImage: "xmark") { detailFolderID = nil }
+                    Button("关闭", systemImage: "xmark") { detailFolderID = nil }
                 }
             }
             .padding(56)
@@ -513,18 +513,18 @@ struct TVAppsView: View {
         ZStack {
             Color.black.opacity(0.55).ignoresSafeArea()
             VStack(alignment: .leading, spacing: 32) {
-                Text("Rename Folder").font(.title2.bold())
-                TextField("Folder name", text: $renameText)
+                Text("重命名文件夹").font(.title2.bold())
+                TextField("文件夹名称", text: $renameText)
                     .focused($renameFocused)
                 HStack(spacing: 36) {
-                    Button("Save") {
+                    Button("保存") {
                         if let renamingFolderID {
                             layout.renameFolder(renamingFolderID, to: renameText)
                         }
                         renamingFolderID = nil
                     }
                     .disabled(renameText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    Button("Cancel", role: .cancel) { renamingFolderID = nil }
+                    Button("取消", role: .cancel) { renamingFolderID = nil }
                 }
             }
             .padding(56)
@@ -652,7 +652,7 @@ struct TVAppsView: View {
     }
 
     private func beginRename(_ folder: TVHomeItem) {
-        renameText = folder.name ?? "Folder"
+        renameText = folder.name ?? "文件夹"
         renamingFolderID = folder.id
     }
 
@@ -693,12 +693,12 @@ struct TVAppDetailView: View {
             Text(app.name).font(.largeTitle.bold())
             Text("\(app.bundleID) · \(app.version)").foregroundStyle(.secondary)
             HStack(spacing: 36) {
-                Button("Launch", systemImage: "play.fill") { library.launch(app) }
+                Button("启动", systemImage: "play.fill") { library.launch(app) }
                     .focused($launchFocused).disabled(library.busy)
-                Button("Delete App", systemImage: "trash", role: .destructive) { pendingDeletion = app }.disabled(library.busy)
-                Button("Close", systemImage: "xmark") { dismiss() }
+                Button("卸载", systemImage: "trash", role: .destructive) { pendingDeletion = app }.disabled(library.busy)
+                Button("关闭", systemImage: "xmark") { dismiss() }
             }
-            Text("Press Play/Pause to launch. Inside a guest app, hold Play/Pause for two seconds to open the popup menu (customize it in Settings).")
+            Text("按播放/暂停键启动。在应用内长按播放/暂停键两秒打开弹出菜单（可在「设置」里自定义）。")
                 .font(.callout).foregroundStyle(.secondary).frame(maxWidth: 1000, alignment: .leading)
         }
         .padding(80).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
@@ -714,13 +714,13 @@ private struct TVDeleteAppConfirmation: ViewModifier {
     var onDeleted: (TVGuest) -> Void = { _ in }
 
     func body(content: Content) -> some View {
-        content.alert(app.map { "Delete \($0.name)?" } ?? "Delete app?", isPresented: Binding(
+        content.alert(app.map { "卸载「\($0.name)」？" } ?? "卸载应用？", isPresented: Binding(
             get: { app != nil }, set: { if !$0 { app = nil } }), presenting: app) { guest in
-            Button("Delete App and Data", role: .destructive) {
+            Button("卸载应用和数据", role: .destructive) {
                 if library.remove(guest) { onDeleted(guest) }
             }
-            Button("Cancel", role: .cancel) {}
-        } message: { _ in Text("This removes the installed app and its local container.") }
+            Button("取消", role: .cancel) {}
+        } message: { _ in Text("将删除已安装的应用及其本地数据。") }
     }
 }
 
@@ -736,7 +736,7 @@ struct TVOperationStatus: View {
                         .multilineTextAlignment(.leading)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    if library.downloading { Button("Cancel Download") { library.cancelDownload() } }
+                    if library.downloading { Button("取消下载") { library.cancelDownload() } }
                 }
                 if library.downloading {
                     TVDownloadProgressView(progress: library.downloadProgress)
@@ -755,7 +755,7 @@ struct TVInstallView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
                 Label("Install from…", systemImage: "arrow.down.circle").font(.title.bold())
-                TVInstallSection(number: 1, title: "QR Scan", icon: "qrcode.viewfinder") {
+                TVInstallSection(number: 1, title: "扫码安装", icon: "qrcode.viewfinder") {
                     TVDropzoneView()
                 }
                 TVInstallSection(number: 2, title: "WebDAV", icon: "server.rack") {
@@ -763,14 +763,14 @@ struct TVInstallView: View {
                 }
                 TVInstallSection(number: 3, title: "URL", icon: "link") {
                     VStack(alignment: .leading, spacing: 20) {
-                        Text("Enter a direct download link to a decrypted tvOS IPA, or a ZIP containing one IPA.")
+                        Text("输入已解密 tvOS IPA 的直链，或包含一个 IPA 的 ZIP 链接。")
                             .font(.callout).foregroundStyle(.secondary)
                         TextField("https://example.com/app.ipa", text: $url)
                             .textInputAutocapitalization(.never).autocorrectionDisabled().disabled(library.busy)
-                        Button("Download and Install", systemImage: "arrow.down.to.line") { library.install(url) }
+                        Button("下载并安装", systemImage: "arrow.down.to.line") { library.install(url) }
                             .disabled(library.busy || url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         if !library.certificateInstalled {
-                            Label("Import a signing certificate in Settings before installing apps.", systemImage: "key")
+                            Label("安装应用前请先在「设置」里导入签名证书。", systemImage: "key")
                                 .font(.callout).foregroundStyle(.orange)
                         }
                         TVOperationStatus()
@@ -835,90 +835,90 @@ struct TVSettingsView: View {
         let version = info?["CFBundleShortVersionString"] as? String
         let build = info?["CFBundleVersion"] as? String
         switch (version, build) {
-        case let (v?, b?) where !v.isEmpty && !b.isEmpty: return "Version \(v) (\(b))"
-        case let (v?, _) where !v.isEmpty: return "Version \(v)"
-        default: return "Version unknown"
+        case let (v?, b?) where !v.isEmpty && !b.isEmpty: return "版本 \(v) (\(b))"
+        case let (v?, _) where !v.isEmpty: return "版本 \(v)"
+        default: return "版本未知"
         }
     }
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 36) {
-                    Text("Settings").font(.largeTitle.bold())
-                    TVSettingsGroup("SideTVStore TCP Server", icon: "network") {
+                    Text("设置").font(.largeTitle.bold())
+                    TVSettingsGroup("SideTVStore 服务器", icon: "network") {
                         TVReceiverSettings(receiver: receiver)
                     }
-                    TVSettingsGroup("Signing Certificate", icon: "key") {
-                        Label(library.certificateInstalled ? "Signing certificate installed" : "No signing certificate",
+                    TVSettingsGroup("签名证书", icon: "key") {
+                        Label(library.certificateInstalled ? "签名证书已安装" : "未安装签名证书",
                               systemImage: library.certificateInstalled ? "checkmark.seal.fill" : "exclamationmark.circle")
                             .foregroundStyle(library.certificateInstalled ? .green : .orange)
-                        Text("Enter a P12 download URL from the developer team that signed TVContainer. The certificate and password are stored in this Apple TV’s Keychain.")
+                        Text("输入与 TVContainer 签名团队一致的 P12 证书下载链接。证书和密码保存在这台 Apple TV 的钥匙串中。")
                             .foregroundStyle(.secondary)
                         TextField("https://example.com/certificate.p12", text: $certificateURL)
                             .textInputAutocapitalization(.never).autocorrectionDisabled().disabled(library.busy)
-                        SecureField("Certificate password (may be empty)", text: $password).disabled(library.busy)
+                        SecureField("证书密码（可为空）", text: $password).disabled(library.busy)
                         HStack(spacing: 36) {
-                            Button("Download Certificate", systemImage: "key.fill") {
+                            Button("下载证书", systemImage: "key.fill") {
                                 library.importCertificate(certificateURL, password: password)
                                 password = ""
                             }.disabled(library.busy || certificateURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                             if library.certificateInstalled {
-                                Button("Remove Certificate", role: .destructive) { confirmRemove = true }.disabled(library.busy)
+                                Button("移除证书", role: .destructive) { confirmRemove = true }.disabled(library.busy)
                             }
                         }
                         TVOperationStatus()
                     }
-                    TVSettingsGroup("Popup Menu", icon: "dock.rectangle") {
-                        Text("Inside a guest app, Play/Pause opens a floating dock along one edge of the screen to switch apps or return to TVContainer. Changes apply the next time you enter a guest.")
+                    TVSettingsGroup("弹出菜单", icon: "dock.rectangle") {
+                        Text("在应用内按播放/暂停键，沿屏幕一侧弹出悬浮菜单，可切换应用或返回 TVContainer。修改后下次进入应用生效。")
                             .font(.callout).foregroundStyle(.secondary)
-                        Picker("Edge", selection: $popupEdge) {
-                            Text("Left").tag("left")
-                            Text("Right").tag("right")
-                            Text("Top").tag("top")
-                            Text("Bottom").tag("bottom")
+                        Picker("贴边位置", selection: $popupEdge) {
+                            Text("左").tag("left")
+                            Text("右").tag("right")
+                            Text("上").tag("top")
+                            Text("下").tag("bottom")
                         }.pickerStyle(.segmented)
-                        Picker("Show", selection: $popupLabelMode) {
-                            Text("Icon only").tag("icon")
-                            Text("Icon + name").tag("iconText")
+                        Picker("显示方式", selection: $popupLabelMode) {
+                            Text("仅图标").tag("icon")
+                            Text("图标+文字").tag("iconText")
                         }.pickerStyle(.segmented)
-                        Picker("Icon size", selection: $popupIconSize) {
-                            Text("Small").tag("small")
-                            Text("Medium").tag("medium")
-                            Text("Large").tag("large")
+                        Picker("图标大小", selection: $popupIconSize) {
+                            Text("小").tag("small")
+                            Text("中").tag("medium")
+                            Text("大").tag("large")
                         }.pickerStyle(.segmented)
-                        Picker("Bar width", selection: $popupBarWidth) {
-                            Text("Narrow").tag("narrow")
-                            Text("Medium").tag("medium")
-                            Text("Wide").tag("wide")
+                        Picker("菜单宽度", selection: $popupBarWidth) {
+                            Text("窄").tag("narrow")
+                            Text("中").tag("medium")
+                            Text("宽").tag("wide")
                         }.pickerStyle(.segmented)
-                        Picker("Visible items", selection: $popupVisibleCount) {
+                        Picker("展示个数", selection: $popupVisibleCount) {
                             ForEach(3...8, id: \.self) { count in
                                 Text("\(count)").tag(count)
                             }
                         }.pickerStyle(.segmented)
-                        Text("Items beyond the visible count scroll into view as you move focus along the dock.")
+                        Text("超出展示个数的项目，移动焦点时可滑动查看。")
                             .font(.callout).foregroundStyle(.secondary)
-                        Picker("Open with", selection: $popupTrigger) {
-                            Text("Hold 2s").tag("longPress")
-                            Text("Single press").tag("single")
-                            Text("Both").tag("both")
+                        Picker("触发方式", selection: $popupTrigger) {
+                            Text("长按 2 秒").tag("longPress")
+                            Text("单击").tag("single")
+                            Text("两者").tag("both")
                         }.pickerStyle(.segmented)
-                        Text("Single press takes over the guest's own Play/Pause button (for example a video player's pause). Hold 2s leaves it to the guest.")
+                        Text("单击会占用应用自身的播放/暂停键（例如视频播放器的暂停）。长按 2 秒则不影响应用。")
                             .font(.callout).foregroundStyle(.secondary)
                     }
-                    TVSettingsGroup("Local Storage", icon: "internaldrive") {
-                        Text("tvOS may purge cached apps and guest data when storage is low. Keep your original IPAs and back up important guest data outside Apple TV.").foregroundStyle(.secondary)
+                    TVSettingsGroup("本地存储", icon: "internaldrive") {
+                        Text("存储空间不足时，tvOS 可能清理缓存的应用和数据。请保留原始 IPA，并把重要数据备份到 Apple TV 之外。").foregroundStyle(.secondary)
                     }
-                    TVSettingsGroup("About", icon: "info.circle") {
+                    TVSettingsGroup("关于", icon: "info.circle") {
                         Text(versionText).foregroundStyle(.secondary)
                     }
                     Text("TVContainer · Standalone · tvOS 17+").font(.caption).foregroundStyle(.secondary)
                 }.padding(80).frame(maxWidth: 1400, alignment: .leading)
             }
-            .alert("Remove signing certificate?", isPresented: $confirmRemove) {
-                Button("Remove", role: .destructive) { library.removeCertificate() }
-                Button("Cancel", role: .cancel) {}
-            } message: { Text("Import it again before installing or signing more apps.") }
+            .alert("移除签名证书？", isPresented: $confirmRemove) {
+                Button("移除", role: .destructive) { library.removeCertificate() }
+                Button("取消", role: .cancel) {}
+            } message: { Text("再次安装或签名应用前需要重新导入。") }
         }
         .background(TVSettingsRemoteControl { receiver.fingerprintsHidden.toggle() }.frame(width: 0, height: 0))
     }

@@ -250,7 +250,7 @@ static UIWindow *TVPresenterWindow(UIWindow *preferred) {
     barAlong = MIN(barAlong, (vertical ? screen.height : screen.width) - 72);
 
     UIVisualEffectView *bar = [[UIVisualEffectView alloc]
-        initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemMaterialDark]];
+        initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleDark]];
     bar.layer.cornerRadius = 28;
     bar.clipsToBounds = YES;
     bar.translatesAutoresizingMaskIntoConstraints = NO;
@@ -270,8 +270,8 @@ static UIWindow *TVPresenterWindow(UIWindow *preferred) {
     [scroll addSubview:stack];
 
     NSMutableArray<NSDictionary *> *items = [self.targets mutableCopy];
-    [items addObject:@{@"name": @"Return to TVContainer", @"symbol": @"house.fill", @"action": @"return"}];
-    [items addObject:@{@"name": @"Cancel", @"symbol": @"xmark", @"action": @"cancel"}];
+    [items addObject:@{@"name": @"返回 TVContainer", @"symbol": @"house.fill", @"action": @"return"}];
+    [items addObject:@{@"name": @"取消", @"symbol": @"xmark", @"action": @"cancel"}];
     for (NSUInteger index = 0; index < items.count; index++) {
         NSDictionary *target = items[index];
         UIImage *icon = target[@"symbol"]
