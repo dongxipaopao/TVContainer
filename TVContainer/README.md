@@ -185,3 +185,14 @@ are a second channel LaunchServices cannot coalesce into a foreground
 no-op -- an undelivered URL must be handed to a fresh process, which
 then reads the queued selection; the `livecontainer-relaunch` host is
 swallowed by the guest URL hooks and ignored by the launcher.
+
+Since 1.0.26 home tiles (Apps grid and folder overlay) use a custom
+`TVTileButtonStyle` that renders the label verbatim. The pale rounded
+frame around the focused tile in 1.0.23–1.0.25 was tvOS
+PlainButtonStyle's own focused-state highlight plate behind the whole
+label (artwork + name); `focusEffectDisabled` only disables the system
+focus effect (scale/shadow/halo), not a button style's focused
+background, so it never removed the plate. With no style decoration
+left, focus is only the artwork scaling up with the bare name text
+underneath, like the tvOS Home Screen. Edit-mode lift (scale + shadow)
+and the blue stack-target outline are unchanged.

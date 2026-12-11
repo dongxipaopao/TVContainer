@@ -13,6 +13,26 @@ enum TVHomeTileMetrics {
     static let columns = 4
 }
 
+/// Button style for home tiles that renders the label verbatim — no
+/// background, plate, border, or focused-state decoration of any kind.
+///
+/// This must not be `.plain`: on tvOS PlainButtonStyle still decorates
+/// its focused state with a pale rounded-rectangle highlight plate
+/// behind the whole label (artwork + name strip), which is exactly the
+/// white frame seen on device in 1.0.23–1.0.25. `focusEffectDisabled`
+/// only turns off the system focus effect (scale/shadow/halo); it does
+/// not remove a button style's own focused background, so adding it in
+/// 1.0.23 left the plate in place. A custom style whose body is just
+/// the label leaves nothing that can draw a plate: focus feedback is
+/// solely the artwork scaling up in the card below, like tvOS Home.
+struct TVTileButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .focusEffectDisabled(true)
+            .opacity(configuration.isPressed ? 0.85 : 1)
+    }
+}
+
 /// A tvOS Home Screen style tile: 400×240 artwork with the app name shown
 /// only while the tile is focused (or lifted in edit mode). The name is
 /// bare text with a shadow — no plate behind it — and the focus lift is
