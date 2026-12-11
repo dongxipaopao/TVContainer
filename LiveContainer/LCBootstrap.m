@@ -342,7 +342,7 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     if (!LCSharedUtils.certificatePassword && !isSideStore) {
 #if !TARGET_OS_SIMULATOR
         if(@available(iOS 26.0, tvOS 26.0, *))  {
-            return @"A signing certificate is required. Open TVContainer Settings and import your certificate from a URL.";
+            return @"需要签名证书：请到 TVContainer 设置里导入证书后再启动应用。";
         }
 #endif
         // First of all, let's check if we have JIT
@@ -350,7 +350,7 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
             usleep(1000*100);
         }
         if (!checkJITEnabled()) {
-            appError = @"JIT was not enabled. If you want to use LiveContainer without JIT, setup JITLess mode in settings.";
+            appError = @"JIT 未启用。如需无 JIT 运行，请在设置里配置 JITLess 模式。";
             return appError;
         }
     }
@@ -382,7 +382,7 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     }
     
     if(!guestAppInfo) {
-        return @"App bundle not found! Unable to read LCAppInfo.plist.";
+        return @"应用已损坏或已被删除（读不到 LCAppInfo.plist）。请回到应用列表长按卸载后重新安装。";
     }
     
     if([guestAppInfo[@"doUseLCBundleId"] boolValue] ) {
@@ -408,7 +408,7 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     NSBundle *appBundle = [[NSBundle alloc] initWithPathForMainBundle:bundlePath];
     
     if(!appBundle) {
-        return @"App not found";
+        return @"应用不存在或已损坏，请长按卸载后重新安装。";
     }
     
     // find container in Info.plist
@@ -418,7 +418,7 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     }
 
     if(dataUUID == nil) {
-        return @"Container not found!";
+        return @"应用的数据容器已丢失，请长按卸载后重新安装。";
     }
     
     if(isLiveProcess && !isSideStore) {
@@ -586,7 +586,7 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
 
     // Overwrite executable info
     if(!appBundle.executablePath) {
-        return @"App's executable path not found. Please try force re-signing or reinstalling this app.";
+        return @"找不到应用的可执行文件，请重新签名或重新安装该应用。";
     }
 
     NSMutableArray<NSString *> *objcArgv = NSProcessInfo.processInfo.arguments.mutableCopy;
@@ -634,12 +634,12 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     if(is32bit) {
         [lcUserDefaults removeObjectForKey:@"LC32BitTranslationLayerLogFile"];
         if (!isJitEnabled) {
-            return @"JIT is required to run 32-bit apps.";
+            return @"运行 32 位应用需要 JIT。";
         }
         
         NSString *selected32BitLayer = guestAppInfo[@"selected32BitEmulator"] ?: [lcSharedDefaults stringForKey:@"LCSelected32BitEmulator"];
         if(selected32BitLayer.length == 0) {
-            appError = @"No 32-bit emulator selected";
+            appError = @"未选择 32 位模拟器。";
             NSLog(@"[LCBootstrap] %@", appError);
             *path = oldPath;
             return appError;
@@ -649,7 +649,7 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
             selected32bitLayerBundle = [NSBundle bundleWithPath:[NSString stringWithFormat:@"%@/Applications/%@", appGroupFolder.path, selected32BitLayer]];
         }
         if(!selected32bitLayerBundle) {
-            appError = @"The specified 32-bit emulator app is not found";
+            appError = @"找不到指定的 32 位模拟器应用。";
             NSLog(@"[LCBootstrap] %@", appError);
             *path = oldPath;
             return appError;
@@ -684,7 +684,7 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
         if (dlerr) {
             appError = @(dlerr);
         } else {
-            appError = @"dlopen: an unknown error occurred";
+            appError = @"加载应用时发生未知错误（dlopen）。";
         }
         NSLog(@"[LCBootstrap] %@", appError);
         *path = oldPath;
@@ -732,7 +732,7 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     // Find main()
     appMain = getAppEntryPoint(appHandle);
     if (!appMain) {
-        appError = @"Could not find the main entry point";
+        appError = @"找不到应用的入口点，应用可能已损坏，请重新安装。";
         NSLog(@"[LCBootstrap] %@", appError);
         *path = oldPath;
         return appError;
@@ -816,8 +816,13 @@ int LiveContainerMain(int argc, char *argv[]) {
         lastLaunchDataUUID = selectedContainer;
     }
     
+#if !TARGET_OS_TV
     // we put all files in app group after fixing 0xdead10cc. This call is here in case user upgraded lc with app's data in private Library/SharedDocuments
+    // (iOS-only legacy path; on tvOS guest data lives under TVStorageRoot,
+    // and every relaunch pays for this check while the tvOS home screen
+    // is showing, so skip it there.)
     [LCSharedUtils moveSharedAppFolderBack];
+#endif
     
     if(lastLaunchDataUUID) {
         NSString* lastLaunchType = [lcUserDefaults objectForKey:@"lastLaunchType"];
@@ -859,6 +864,29 @@ int LiveContainerMain(int argc, char *argv[]) {
         }
     }
     
+    // A leftover selection whose bundle is gone or unreadable (partial
+    // install, storage purge, an earlier failed launch) must not trap
+    // every start in an error dialog: drop the selection and fall
+    // through to the Apps list with a light Chinese notice instead.
+    if(selectedApp && !isSideStore && ![selectedApp isEqualToString:@"ui"]) {
+        NSString *docPath = [NSString stringWithFormat:@"%s/Documents", getenv("LC_HOME_PATH")];
+        NSDictionary *selectedInfo = [NSDictionary dictionaryWithContentsOfFile:
+            [NSString stringWithFormat:@"%@/Applications/%@/LCAppInfo.plist", docPath, selectedApp]];
+        if(!selectedInfo) {
+            NSURL *appGroupPath = [NSFileManager.defaultManager containerURLForSecurityApplicationGroupIdentifier:[LCSharedUtils appGroupID]];
+            selectedInfo = [NSDictionary dictionaryWithContentsOfFile:
+                [NSString stringWithFormat:@"%@/LiveContainer/Applications/%@/LCAppInfo.plist", appGroupPath.path, selectedApp]];
+        }
+        if(!selectedInfo || (!selectedContainer && !selectedInfo[@"LCDataUUID"])) {
+            selectedApp = nil;
+            selectedContainer = nil;
+            [lcUserDefaults removeObjectForKey:@"selected"];
+            [lcUserDefaults removeObjectForKey:@"selectedContainer"];
+            [lcUserDefaults setObject:@"上次选择的应用已失效，已回到应用列表" forKey:@"tvLaunchNotice"];
+            [lcUserDefaults synchronize];
+        }
+    }
+
     if(selectedApp && !isSideStore && !selectedContainer) {
         selectedContainer = [LCSharedUtils findDefaultContainerWithBundleId:selectedApp];
     }
