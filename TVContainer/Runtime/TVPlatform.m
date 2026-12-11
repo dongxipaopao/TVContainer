@@ -29,7 +29,15 @@ BOOL TVRelaunch(void (^completion)(NSError *)) {
     // _LSOpenConfiguration with frontBoardOptions left nil, which is the
     // configuration that opened guests on device in 1.0.18.
     [NSUserDefaults.lcUserDefaults synchronize];
-    const NSUInteger requestCount = 3;
+    // Two requests, like upstream LiveContainer (tries = 2): one
+    // completes against the still-running process and we die inside
+    // that completion, the other is still pending with LaunchServices
+    // and forces the fresh launch. A third pending request only risks
+    // an extra foreground cycle after the new process connects,
+    // prolonging the tvOS home-screen flash that process-restart
+    // takeover cannot avoid entirely (FrontBoard shows Home between
+    // this process dying and the new scene's first frame).
+    const NSUInteger requestCount = 2;
     __block NSUInteger failures = 0;
     __block BOOL finished = NO;
     void (^fail)(NSError *) = ^(NSError *error) {
