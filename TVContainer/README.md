@@ -158,3 +158,16 @@ the up-front open requests now use upstream LiveContainer's exact
 parameters (one shared configuration, frontBoardOptions nil), and
 launch failures report a Chinese, actionable message instead of the raw
 OSStatus error.
+
+Since 1.0.24 a leftover guest selection whose bundle or LCAppInfo.plist
+is gone (partial install, storage purge, an earlier failed launch) no
+longer traps every start in an English "App bundle not found" dialog:
+bootstrap clears the stale selection and opens the Apps list with a
+light Chinese notice. Guests with a damaged Info.plist/LCAppInfo.plist
+stay listed, marked 已损坏， so they can be long-press uninstalled
+instead of being filtered out invisibly, and launch errors are Chinese.
+Relaunch fires two open requests like upstream (was three) and skips
+iOS-only legacy housekeeping on tvOS, trimming the tvOS home-screen
+flash between process death and the new scene; that flash has an
+inherent floor while guests take over by process restart, since
+FrontBoard shows Home until the fresh process presents its first frame.
