@@ -40,12 +40,18 @@ final class TVLibrary: ObservableObject {
 
     init() {
         reload()
+        if let notice = UserDefaults.standard.string(forKey: "tvLaunchNotice") {
+            // Light notice only (status line), never a blocking alert:
+            // bootstrap already cleared the stale selection.
+            status = notice
+            UserDefaults.standard.removeObject(forKey: "tvLaunchNotice")
+        }
         if let message = UserDefaults.standard.string(forKey: "error") {
             error = message
             UserDefaults.standard.removeObject(forKey: "error")
         }
         if UserDefaults.standard.bool(forKey: "SigningInProgress") {
-            error = "The last installation was interrupted. Download the app again to retry."
+            error = "上次安装被中断，请重新下载安装。"
             UserDefaults.standard.removeObject(forKey: "SigningInProgress")
         }
     }
@@ -53,16 +59,25 @@ final class TVLibrary: ObservableObject {
     func reload() {
         let root = TVInstaller.applicationsURL()
         let folders = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
-        apps = folders.filter { $0.pathExtension == "app" }.compactMap { url in
-            guard let info = NSDictionary(contentsOf: url.appendingPathComponent("Info.plist")),
-                  let identifier = info["CFBundleIdentifier"] as? String else { return nil }
+        apps = folders.filter { $0.pathExtension == "app" }.map { url in
+            // A guest whose Info.plist / LCAppInfo.plist is missing or
+            // unreadable (partial install, storage purge) still gets a
+            // tile, marked damaged, so it can be long-press uninstalled
+            // instead of haunting the folder invisibly.
+            let info = NSDictionary(contentsOf: url.appendingPathComponent("Info.plist"))
+            let identifier = info?["CFBundleIdentifier"] as? String
+            let metadata = NSDictionary(contentsOf: url.appendingPathComponent("LCAppInfo.plist"))
+            let damaged = identifier == nil || metadata?["LCDataUUID"] as? String == nil
+            let baseName = info?["CFBundleDisplayName"] as? String ?? info?["CFBundleName"] as? String
+                ?? identifier ?? url.lastPathComponent
             return TVGuest(id: url.lastPathComponent,
-                name: info["CFBundleDisplayName"] as? String ?? info["CFBundleName"] as? String ?? identifier,
-                bundleID: identifier, version: info["CFBundleShortVersionString"] as? String ?? "",
-                icon: TVGuestIcon.load(bundleURL: url, info: info))
+                name: damaged ? "\(baseName)（已损坏）" : baseName,
+                bundleID: identifier ?? "", version: info?["CFBundleShortVersionString"] as? String ?? "",
+                icon: info.flatMap { TVGuestIcon.load(bundleURL: url, info: $0) },
+                damaged: damaged)
         }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         certificateInstalled = TVInstaller.hasCertificate()
-        TVTopShelfPublisher.publish(apps)
+        TVTopShelfPublisher.publish(apps.filter { !$0.damaged })
     }
 
     static func remoteURL(_ input: String) throws -> URL {
@@ -126,6 +141,10 @@ final class TVLibrary: ObservableObject {
     }
     func launch(_ app: TVGuest) {
         guard !busy, launchingName == nil else { return }
+        guard !app.damaged else {
+            error = "该应用已损坏，无法启动。请长按磁贴选择「卸载」清理后重新安装。"
+            return
+        }
         // The process relaunches straight into the guest; show a transition
         // instead of leaving the grid frozen until the screen changes.
         launchingName = app.name
@@ -138,11 +157,11 @@ final class TVLibrary: ObservableObject {
     }
     func launchFromTopShelf(_ folder: String) {
         guard !busy else {
-            error = "Wait for the current operation, then select the app again."
+            error = "请等当前操作完成后再选择应用。"
             return
         }
         guard let app = apps.first(where: { $0.id == folder }) else {
-            error = "This app is no longer installed."
+            error = "该应用已不在设备上。"
             return
         }
         launch(app)
