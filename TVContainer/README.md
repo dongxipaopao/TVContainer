@@ -146,3 +146,15 @@ cropped the last item in icon-only mode or with small icons), and only
 items beyond the setting scroll in with focus. Guest artwork now fills
 the whole dock tile like a tvOS home icon, with a focus border and
 shadow; the return/cancel symbol tiles stay centered glyphs.
+
+Since 1.0.23 Apps tiles focus like the tvOS Home Screen with no system
+focus frame: the artwork scales up and the name appears underneath as
+bare text (the pale frame the system focus effect drew around artwork
+plus name is disabled, in the grid and in folder overlays; the edit-mode
+stack target is a blue outline instead of white). Relaunch also drops
+the frontBoardOptions payload URL added in 1.0.20, which tvOS
+LaunchServices rejected with OSStatus -50 so guests stopped opening;
+the up-front open requests now use upstream LiveContainer's exact
+parameters (one shared configuration, frontBoardOptions nil), and
+launch failures report a Chinese, actionable message instead of the raw
+OSStatus error.

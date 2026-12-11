@@ -14,20 +14,20 @@ BOOL TVRelaunch(void (^completion)(NSError *)) {
     NSString *bundleID = NSUserDefaults.lcMainBundle.bundleIdentifier;
     // Relaunch sequence: the guest can only take over in a fresh process
     // (LCBootstrap runs before UIKit starts), so the system has to start
-    // TVContainer again after this process dies. Device evidence
-    // (1.0.16-1.0.18): chaining the requests -- firing the second open
-    // inside the first completion handler and killing synchronously --
-    // lands on the tvOS home screen; the selection persists, so tapping
-    // TVContainer again enters the guest. The second request dies with
-    // the process before LaunchServices has registered it. Upstream
-    // LiveContainer on iOS instead fires its open requests up front and
-    // kills inside the first completion, so the remaining requests are
-    // already registered with LaunchServices and still pending when the
-    // process dies, forcing a fresh launch. Mirror that here, with one
-    // extra request for tvOS scheduling slack, and attach a payload URL
-    // (our own tvcontainer:// scheme, host "relaunch", ignored by the
-    // URL handler) so each request is a URL delivery the system must
-    // hand to a live process rather than a plain foreground no-op.
+    // TVContainer again after this process dies. Device evidence:
+    // 1.0.16-1.0.18 chained the requests (second open fired inside the
+    // first completion, then a synchronous kill) and landed on the tvOS
+    // home screen; the selection persisted, so tapping TVContainer again
+    // entered the guest. 1.0.20 fired the requests up front like upstream
+    // LiveContainer on iOS, but also attached a frontBoardOptions payload
+    // URL (tvcontainer://relaunch) -- and every launch then failed with
+    // OSStatus -50 (paramErr): tvOS LaunchServices rejects that option
+    // dictionary, so guests stopped opening at all. Keep the up-front
+    // firing (the remaining requests are already registered and pending
+    // when the process dies in the first completion, forcing a fresh
+    // launch) but use upstream's exact parameters: one shared
+    // _LSOpenConfiguration with frontBoardOptions left nil, which is the
+    // configuration that opened guests on device in 1.0.18.
     [NSUserDefaults.lcUserDefaults synchronize];
     const NSUInteger requestCount = 3;
     __block NSUInteger failures = 0;
@@ -36,15 +36,16 @@ BOOL TVRelaunch(void (^completion)(NSError *)) {
         if (finished) return;
         finished = YES;
         dispatch_async(dispatch_get_main_queue(), ^{
-            completion(error ?: [NSError errorWithDomain:@"TVContainer" code:1 userInfo:@{NSLocalizedDescriptionKey: @"tvOS refused the relaunch request. Close and reopen TVContainer to launch the selected app."}]);
+            // Never surface the raw OSStatus error; tell the user what to
+            // do instead, keeping the code for diagnosis.
+            NSString *message = error
+                ? [NSString stringWithFormat:@"启动失败：tvOS 拒绝了重启请求（错误 %ld）。所选应用已保持排队，关闭并重新打开 TVContainer 即可进入。", (long)error.code]
+                : @"启动失败：tvOS 没有响应重启请求。所选应用已保持排队，关闭并重新打开 TVContainer 即可进入。";
+            completion([NSError errorWithDomain:@"TVContainer" code:1 userInfo:@{NSLocalizedDescriptionKey: message}]);
         });
     };
+    _LSOpenConfiguration *configuration = [NSClassFromString(@"_LSOpenConfiguration") new];
     for (NSUInteger i = 0; i < requestCount; i++) {
-        _LSOpenConfiguration *configuration = [NSClassFromString(@"_LSOpenConfiguration") new];
-        if ([configuration respondsToSelector:@selector(setFrontBoardOptions:)]) {
-            configuration.frontBoardOptions = @{FBSOpenApplicationOptionKeyPayloadURL:
-                [NSURL URLWithString:@"tvcontainer://relaunch"]};
-        }
         void (^handler)(BOOL, NSError *) = ^(BOOL success, NSError *error) {
             if (finished) return;
             if (!success) {
@@ -86,7 +87,7 @@ NSString *TVTopShelfLaunchFolder(NSURL *url) {
 
 void TVLaunchGuestFolder(NSString *folder, void (^completion)(NSError *)) {
     if (![folder.lastPathComponent isEqualToString:folder] || ![folder.pathExtension isEqualToString:@"app"]) {
-        completion([NSError errorWithDomain:@"TVContainer" code:1 userInfo:@{NSLocalizedDescriptionKey: @"Invalid app path."}]);
+        completion([NSError errorWithDomain:@"TVContainer" code:1 userInfo:@{NSLocalizedDescriptionKey: @"应用路径无效，请重新安装该应用。"}]);
         return;
     }
     NSURL *apps = [TVStorageRoot() URLByAppendingPathComponent:@"Documents/Applications" isDirectory:YES];
@@ -94,7 +95,7 @@ void TVLaunchGuestFolder(NSString *folder, void (^completion)(NSError *)) {
     NSDictionary *metadata = [NSDictionary dictionaryWithContentsOfURL:[app URLByAppendingPathComponent:@"LCAppInfo.plist"]];
     NSString *container = metadata[@"LCDataUUID"];
     if (![container isKindOfClass:NSString.class] || ![[NSUUID alloc] initWithUUIDString:container]) {
-        completion([NSError errorWithDomain:@"TVContainer" code:1 userInfo:@{NSLocalizedDescriptionKey: @"The app or its container is missing. Reinstall it from its URL."}]);
+        completion([NSError errorWithDomain:@"TVContainer" code:1 userInfo:@{NSLocalizedDescriptionKey: @"应用或其数据容器已丢失，请重新安装该应用。"}]);
         return;
     }
     if ([NSUserDefaults.guestAppInfo[@"LCDataUUID"] isEqual:container]) return;
@@ -103,7 +104,7 @@ void TVLaunchGuestFolder(NSString *folder, void (^completion)(NSError *)) {
     [defaults setObject:container forKey:@"selectedContainer"];
     [defaults synchronize];
     if (!TVRelaunch(completion)) {
-        completion([NSError errorWithDomain:@"TVContainer" code:1 userInfo:@{NSLocalizedDescriptionKey: @"tvOS could not relaunch TVContainer. Close and reopen it to launch the selected guest."}]);
+        completion([NSError errorWithDomain:@"TVContainer" code:1 userInfo:@{NSLocalizedDescriptionKey: @"启动失败：tvOS 无法重启 TVContainer。所选应用已保持排队，关闭并重新打开 TVContainer 即可进入。"}]);
     }
 }
 

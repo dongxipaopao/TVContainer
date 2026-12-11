@@ -429,7 +429,12 @@ struct TVAppsView: View {
         }
         // Plain style: .card wraps the whole label — name strip included —
         // in a material plate, which reads as a dark bar under every tile.
+        // focusEffectDisabled: the system focus effect draws a thick pale
+        // frame around the whole label (artwork + name); like the tvOS
+        // Home Screen, focus here is just the artwork scaling up with the
+        // name appearing underneath, no frame.
         .buttonStyle(.plain)
+        .focusEffectDisabled(true)
         .focused($focusedID, equals: item.id)
         .id(item.id)
         .disabled(library.busy || library.launchingName != nil)
@@ -494,6 +499,7 @@ struct TVAppsView: View {
                                             focused: folderFocusedID == app.id)
                             }
                             .buttonStyle(.plain)
+                            .focusEffectDisabled(true)
                             .focused($folderFocusedID, equals: app.id)
                             .disabled(library.busy || library.launchingName != nil)
                             .contextMenu {

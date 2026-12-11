@@ -31,10 +31,10 @@ struct TVGuestCard: View {
                 .overlay {
                     if stackTarget {
                         RoundedRectangle(cornerRadius: TVHomeTileMetrics.cornerRadius)
-                            .strokeBorder(.white, lineWidth: 6)
+                            .strokeBorder(.blue, lineWidth: 4)
                     }
                 }
-                .scaleEffect(focused && !lifted ? 1.05 : 1)
+                .scaleEffect(focused && !lifted ? 1.08 : 1)
                 .shadow(color: .black.opacity(lifted ? 0.55 : (focused ? 0.5 : 0.28)),
                         radius: lifted ? 28 : (focused ? 24 : 14),
                         y: lifted ? 16 : (focused ? 12 : 8))
@@ -130,10 +130,10 @@ struct TVFolderCard: View {
             .overlay {
                 if stackTarget {
                     RoundedRectangle(cornerRadius: TVHomeTileMetrics.cornerRadius)
-                        .strokeBorder(.white, lineWidth: 6)
+                        .strokeBorder(.blue, lineWidth: 4)
                 }
             }
-            .scaleEffect(focused && !lifted ? 1.05 : 1)
+            .scaleEffect(focused && !lifted ? 1.08 : 1)
             .shadow(color: .black.opacity(lifted ? 0.55 : (focused ? 0.5 : 0.28)),
                     radius: lifted ? 28 : (focused ? 24 : 14),
                     y: lifted ? 16 : (focused ? 12 : 8))
