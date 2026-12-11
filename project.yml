@@ -45,8 +45,8 @@ targets:
       properties:
         CFBundleDisplayName: TVContainer
         CFBundleName: TVContainer
-        CFBundleShortVersionString: '1.0.24'
-        CFBundleVersion: '29'
+        CFBundleShortVersionString: '1.0.25'
+        CFBundleVersion: '30'
         TVTopShelfAppGroup: $(TV_TOP_SHELF_APP_GROUP)
         CFBundleURLTypes:
           - CFBundleURLName: com.hubzzzgr.tvcontainer.urlscheme
@@ -99,8 +99,8 @@ targets:
       path: build/TVContainerTopShelf-Info.plist
       properties:
         CFBundleDisplayName: TVContainer Top Shelf
-        CFBundleShortVersionString: '1.0.24'
-        CFBundleVersion: '29'
+        CFBundleShortVersionString: '1.0.25'
+        CFBundleVersion: '30'
         TVTopShelfAppGroup: $(TV_TOP_SHELF_APP_GROUP)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.tv-top-shelf

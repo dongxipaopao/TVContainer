@@ -14,30 +14,54 @@ BOOL TVRelaunch(void (^completion)(NSError *)) {
     NSString *bundleID = NSUserDefaults.lcMainBundle.bundleIdentifier;
     // Relaunch sequence: the guest can only take over in a fresh process
     // (LCBootstrap runs before UIKit starts), so the system has to start
-    // TVContainer again after this process dies. Device evidence:
-    // 1.0.16-1.0.18 chained the requests (second open fired inside the
-    // first completion, then a synchronous kill) and landed on the tvOS
-    // home screen; the selection persisted, so tapping TVContainer again
-    // entered the guest. 1.0.20 fired the requests up front like upstream
-    // LiveContainer on iOS, but also attached a frontBoardOptions payload
-    // URL (tvcontainer://relaunch) -- and every launch then failed with
-    // OSStatus -50 (paramErr): tvOS LaunchServices rejects that option
-    // dictionary, so guests stopped opening at all. Keep the up-front
-    // firing (the remaining requests are already registered and pending
-    // when the process dies in the first completion, forcing a fresh
-    // launch) but use upstream's exact parameters: one shared
-    // _LSOpenConfiguration with frontBoardOptions left nil, which is the
-    // configuration that opened guests on device in 1.0.18.
+    // TVContainer again after this process dies. Device evidence, in
+    // order: 1.0.16-1.0.18 chained the requests (second open fired inside
+    // the first completion, then a synchronous kill) and landed on the
+    // tvOS home screen -- the second request died with the process
+    // before LaunchServices registered it. 1.0.20 fired three requests
+    // up front like upstream LiveContainer on iOS but attached a
+    // frontBoardOptions payload URL, and tvOS LaunchServices rejected
+    // every request with OSStatus -50 (paramErr), so guests stopped
+    // opening at all. 1.0.23 kept the up-front firing with upstream's
+    // exact parameters (frontBoardOptions nil) and three requests, and
+    // launching from Apps and returning from the guest dock both
+    // flashed Home and entered the target. 1.0.24 trimmed that to two
+    // requests to shorten the flash, matching upstream's iOS count --
+    // and dock switching started landing on the tvOS home screen and
+    // staying there until TVContainer was tapped again (the selection
+    // persisted, so the tap entered the guest: the queue was fine, the
+    // relaunch request was not). Two identical requests for an
+    // already-running app are evidently both consumed/coalesced by
+    // tvOS LaunchServices before this process dies, leaving nothing
+    // pending to force a fresh launch; three left one pending. So the
+    // request count is load-bearing on tvOS, not slack: fire five,
+    // each with its own _LSOpenConfiguration so identical shared
+    // configurations cannot be coalesced into one, and die inside the
+    // first successful completion while the rest are still pending.
+    // Extra pending requests that arrive after the new process is up
+    // merely foreground the already-running app, as the third one did
+    // in 1.0.23.
+    //
+    // Second, independent channel: two URL-delivery requests for our
+    // own registered tvcontainer:// scheme (project.yml
+    // CFBundleURLTypes), host "livecontainer-relaunch" -- the host
+    // upstream's guest URL hooks explicitly swallow
+    // (TweakLoader/UIKit+GuestHooks.m LCHandleControlAppURL), and the
+    // launcher's onOpenURL ignores it too. A URL request is not a
+    // foreground no-op the system can coalesce away: if it is still
+    // undelivered when this process dies, LaunchServices must start a
+    // fresh process to deliver it, and LCBootstrap then reads the
+    // queued selection. Sent through LSApplicationWorkspace directly,
+    // not UIApplication, so guest openURL hooks cannot rewrite it.
+    // This is the payload-URL idea from 1.0.20 in the form tvOS
+    // accepts: a plain URL open, not a frontBoardOptions dictionary.
     [NSUserDefaults.lcUserDefaults synchronize];
-    // Two requests, like upstream LiveContainer (tries = 2): one
-    // completes against the still-running process and we die inside
-    // that completion, the other is still pending with LaunchServices
-    // and forces the fresh launch. A third pending request only risks
-    // an extra foreground cycle after the new process connects,
-    // prolonging the tvOS home-screen flash that process-restart
-    // takeover cannot avoid entirely (FrontBoard shows Home between
-    // this process dying and the new scene's first frame).
-    const NSUInteger requestCount = 2;
+    if ([workspace respondsToSelector:@selector(openURL:)]) {
+        NSURL *relaunchURL = [NSURL URLWithString:@"tvcontainer://livecontainer-relaunch"];
+        [workspace openURL:relaunchURL];
+        [workspace openURL:relaunchURL];
+    }
+    const NSUInteger requestCount = 5;
     __block NSUInteger failures = 0;
     __block BOOL finished = NO;
     void (^fail)(NSError *) = ^(NSError *error) {
@@ -52,8 +76,8 @@ BOOL TVRelaunch(void (^completion)(NSError *)) {
             completion([NSError errorWithDomain:@"TVContainer" code:1 userInfo:@{NSLocalizedDescriptionKey: message}]);
         });
     };
-    _LSOpenConfiguration *configuration = [NSClassFromString(@"_LSOpenConfiguration") new];
     for (NSUInteger i = 0; i < requestCount; i++) {
+        _LSOpenConfiguration *configuration = [NSClassFromString(@"_LSOpenConfiguration") new];
         void (^handler)(BOOL, NSError *) = ^(BOOL success, NSError *error) {
             if (finished) return;
             if (!success) {

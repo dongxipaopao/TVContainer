@@ -171,3 +171,17 @@ iOS-only legacy housekeeping on tvOS, trimming the tvOS home-screen
 flash between process death and the new scene; that flash has an
 inherent floor while guests take over by process restart, since
 FrontBoard shows Home until the fresh process presents its first frame.
+
+Since 1.0.25 relaunch fires five up-front open requests (each with its
+own configuration, frontBoardOptions nil) plus two
+`tvcontainer://livecontainer-relaunch` URL-delivery requests, and dies
+inside the first successful completion. 1.0.24's trim to two requests
+(the upstream iOS count) made dock switching land on the tvOS home
+screen and stay there: both identical requests for the already-running
+app were consumed/coalesced before the process died, leaving nothing
+pending to force a fresh launch, while 1.0.23's three requests left one
+pending and entered the target after the Home flash. The URL requests
+are a second channel LaunchServices cannot coalesce into a foreground
+no-op -- an undelivered URL must be handed to a fresh process, which
+then reads the queued selection; the `livecontainer-relaunch` host is
+swallowed by the guest URL hooks and ignored by the launcher.
