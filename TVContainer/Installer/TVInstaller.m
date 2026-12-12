@@ -14,6 +14,44 @@ static NSError *TVError(NSString *message) {
     return [NSError errorWithDomain:@"TVContainer" code:1 userInfo:@{NSLocalizedDescriptionKey: message}];
 }
 
+/// Single-use prepared extraction. Every install flow first calls
+/// incomingAppInfo (to show the confirm prompt) and then installArchive;
+/// extracting a multi-GB IPA twice doubles disk peak and wait time.
+/// incomingAppInfo therefore keeps its extracted stage here, keyed by
+/// archive path+size+mtime, and installArchive consumes it. A prepared
+/// stage that is never installed (user cancelled) is discarded when the
+/// next archive is prepared or after 30 minutes.
+static NSDictionary *TVPreparedArchive = nil;
+
+static NSString *TVArchiveKey(NSURL *archive) {
+    NSDictionary *attrs = [NSFileManager.defaultManager attributesOfItemAtPath:archive.path error:nil];
+    return [NSString stringWithFormat:@"%@|%llu|%f", archive.path,
+            attrs.fileSize, attrs.fileModificationDate.timeIntervalSince1970];
+}
+
+static void TVDiscardPreparedArchive(void) {
+    NSDictionary *prepared = nil;
+    @synchronized (TVInstaller.class) {
+        prepared = TVPreparedArchive;
+        TVPreparedArchive = nil;
+    }
+    if (prepared) [NSFileManager.defaultManager removeItemAtURL:prepared[@"stage"] error:nil];
+}
+
+/// Returns and clears the prepared entry iff it matches this archive and
+/// the extracted app is still on disk.
+static NSDictionary *TVConsumePreparedArchive(NSURL *archive) {
+    NSDictionary *prepared = nil;
+    @synchronized (TVInstaller.class) {
+        if ([TVPreparedArchive[@"key"] isEqualToString:TVArchiveKey(archive)] &&
+            [NSFileManager.defaultManager fileExistsAtPath:TVPreparedArchive[@"app"].path]) {
+            prepared = TVPreparedArchive;
+            TVPreparedArchive = nil;
+        }
+    }
+    return prepared;
+}
+
 
 /// Installed guests whose original bundle identifier matches, oldest first.
 /// Each entry is @{@"folder": folder name, @"metadata": LCAppInfo.plist}.
@@ -94,6 +132,22 @@ static NSArray<NSDictionary *> *TVExistingGuests(NSURL *applicationsURL, NSStrin
 + (void)incomingAppInfo:(NSURL *)archive completion:(void (^)(NSString *, BOOL, NSError *))completion {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSFileManager *fm = NSFileManager.defaultManager;
+        // Already extracted for this exact archive: answer from the cache
+        // and keep the stage for installArchive to consume.
+        NSDictionary *cached = nil;
+        @synchronized (TVInstaller.class) {
+            if ([TVPreparedArchive[@"key"] isEqualToString:TVArchiveKey(archive)] &&
+                [fm fileExistsAtPath:TVPreparedArchive[@"app"].path])
+                cached = TVPreparedArchive;
+        }
+        if (cached) {
+            NSString *identifier = cached[@"identifier"];
+            BOOL isUpdate = [identifier isKindOfClass:NSString.class] && identifier.length &&
+                TVExistingGuests(self.applicationsURL, identifier).count > 0;
+            completion(cached[@"name"], isUpdate, nil);
+            return;
+        }
+        TVDiscardPreparedArchive();
         NSURL *stage = [fm.temporaryDirectory URLByAppendingPathComponent:NSUUID.UUID.UUIDString isDirectory:YES];
         NSError *error = nil;
         [fm createDirectoryAtURL:stage withIntermediateDirectories:YES attributes:nil error:&error];
@@ -105,7 +159,24 @@ static NSArray<NSDictionary *> *TVExistingGuests(NSURL *applicationsURL, NSStrin
         NSString *identifier = info[@"CFBundleIdentifier"];
         BOOL isUpdate = !error && [identifier isKindOfClass:NSString.class] && identifier.length &&
             TVExistingGuests(self.applicationsURL, identifier).count > 0;
-        [fm removeItemAtURL:stage error:nil];
+        if (error || !app) {
+            [fm removeItemAtURL:stage error:nil];
+        } else {
+            // Keep the extraction for installArchive (single-use); expire
+            // it if the user never confirms.
+            NSDictionary *prepared = @{@"key": TVArchiveKey(archive), @"stage": stage,
+                                       @"app": app, @"name": name ?: @"",
+                                       @"identifier": identifier ?: @""};
+            @synchronized (TVInstaller.class) { TVPreparedArchive = prepared; }
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(30 * 60 * NSEC_PER_SEC)),
+                           dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                @synchronized (TVInstaller.class) {
+                    if (TVPreparedArchive != prepared) return;
+                    TVPreparedArchive = nil;
+                }
+                [fm removeItemAtURL:stage error:nil];
+            });
+        }
         completion(error ? nil : name, isUpdate, error);
     });
 }
@@ -113,10 +184,18 @@ static NSArray<NSDictionary *> *TVExistingGuests(NSURL *applicationsURL, NSStrin
 + (void)installArchive:(NSURL *)archive completion:(void (^)(NSError *))completion {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSFileManager *fm = NSFileManager.defaultManager;
-        NSURL *stage = [fm.temporaryDirectory URLByAppendingPathComponent:NSUUID.UUID.UUIDString isDirectory:YES];
+        // Reuse the extraction incomingAppInfo already did for the confirm
+        // prompt; only extract here when there is no matching prepared stage.
+        NSDictionary *prepared = TVConsumePreparedArchive(archive);
+        if (!prepared) TVDiscardPreparedArchive();
+        NSURL *stage = prepared[@"stage"] ?:
+            [fm.temporaryDirectory URLByAppendingPathComponent:NSUUID.UUID.UUIDString isDirectory:YES];
         NSError *error = nil;
-        [fm createDirectoryAtURL:stage withIntermediateDirectories:YES attributes:nil error:&error];
-        NSURL *app = error ? nil : TVExtractAppArchive(archive, stage, &error);
+        NSURL *app = prepared[@"app"];
+        if (!app) {
+            [fm createDirectoryAtURL:stage withIntermediateDirectories:YES attributes:nil error:&error];
+            app = error ? nil : TVExtractAppArchive(archive, stage, &error);
+        }
         if (!app) {
             [fm removeItemAtURL:stage error:nil];
             completion(error ?: TVError(@"Unable to find an app in the download."));
@@ -132,9 +211,16 @@ static NSArray<NSDictionary *> *TVExistingGuests(NSURL *applicationsURL, NSStrin
         uint32_t version = (uint32_t)(os.majorVersion * 0x10000 + os.minorVersion * 0x100 + os.patchVersion);
         if (!error) error = TVPrepareExecutable(binary, YES, version);
         // Reject incompatible embedded libraries before changing or signing anything.
-        for (NSURL *file in error ? @[] : [fm enumeratorAtURL:app includingPropertiesForKeys:nil options:0 errorHandler:nil]) {
+        for (NSURL *file in error ? @[] : [fm enumeratorAtURL:app includingPropertiesForKeys:@[NSURLIsRegularFileKey] options:0 errorHandler:nil]) {
             if (error) break;
-            NSData *prefix = [NSData dataWithContentsOfURL:file options:NSDataReadingMappedIfSafe error:nil];
+            NSNumber *regular = nil;
+            [file getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nil];
+            if (!regular.boolValue) continue;
+            // Read only the 4-byte magic. Mapping every file whole would
+            // map multi-GB resources (RomFS.img) just to sniff them.
+            NSFileHandle *handle = [NSFileHandle fileHandleForReadingFromURL:file error:nil];
+            NSData *prefix = [handle readDataOfLength:4];
+            [handle closeFile];
             if (prefix.length < 4) continue;
             if (TVIsMachO(prefix)) error = TVPrepareExecutable(file, [file isEqual:binary], version);
         }

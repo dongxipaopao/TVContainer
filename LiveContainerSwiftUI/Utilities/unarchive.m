@@ -67,7 +67,7 @@ int extract(NSString* fileToExtract, NSString* extractionPath, NSProgress* progr
         }
         la_int64_t size = archive_entry_size(entry);
         // Bound expansion of downloaded archives and reject unexpected links.
-        if (size < 0 || size > 8LL * 1024 * 1024 * 1024 - progress.totalUnitCount ||
+        if (size < 0 || size > 16LL * 1024 * 1024 * 1024 - progress.totalUnitCount ||
             archive_entry_symlink(entry) || archive_entry_hardlink(entry)) {
             archive_read_free(a);
             return 1;

@@ -1,6 +1,9 @@
 #include "sha.h"
 #include "base64.h"
 #include <openssl/sha.h>
+#include <openssl/evp.h>
+#include <cstdio>
+#include <cstdlib>
 
 bool ZSHA::SHA1(uint8_t* data, size_t size, string& strOutput)
 {
@@ -57,14 +60,48 @@ bool ZSHA::SHAFile(const char* szFile, string& strSHA1, string& strSHA256)
 {
 	strSHA1.clear();
 	strSHA256.clear();
-	size_t sSize = 0;
-	uint8_t* pBase = (uint8_t*)ZFile::MapFile(szFile, 0, 0, &sSize, true);
-	// pBase may be NULL, but it's ok, because the file may be empty
-	ZSHA::SHA1(pBase, sSize, strSHA1);
-	ZSHA::SHA256(pBase, sSize, strSHA256);
-	if (NULL != pBase && sSize > 0) {
-		ZFile::UnmapFile(pBase, sSize);
+	// Stream the file in 1 MiB chunks. The old whole-file mmap + one-shot
+	// hash touched every page of multi-GB resources (e.g. a 2.3 GB
+	// RomFS.img inside a game IPA) during CodeResources generation,
+	// which risks memory-pressure kills on tvOS.
+	EVP_MD_CTX* pCtx1 = EVP_MD_CTX_new();
+	EVP_MD_CTX* pCtx256 = EVP_MD_CTX_new();
+	if (NULL == pCtx1 || NULL == pCtx256) {
+		EVP_MD_CTX_free(pCtx1);
+		EVP_MD_CTX_free(pCtx256);
+		return false;
 	}
+	EVP_DigestInit_ex(pCtx1, EVP_sha1(), NULL);
+	EVP_DigestInit_ex(pCtx256, EVP_sha256(), NULL);
+	// A missing/empty file hashes as empty, matching the old mmap path.
+	FILE* pFile = fopen(szFile, "rb");
+	if (NULL != pFile) {
+		const size_t uChunk = 1024 * 1024;
+		uint8_t* pBuffer = (uint8_t*)malloc(uChunk);
+		if (NULL == pBuffer) {
+			fclose(pFile);
+			EVP_MD_CTX_free(pCtx1);
+			EVP_MD_CTX_free(pCtx256);
+			return false;
+		}
+		size_t uRead = 0;
+		while ((uRead = fread(pBuffer, 1, uChunk, pFile)) > 0) {
+			EVP_DigestUpdate(pCtx1, pBuffer, uRead);
+			EVP_DigestUpdate(pCtx256, pBuffer, uRead);
+		}
+		free(pBuffer);
+		fclose(pFile);
+	}
+	uint8_t hash1[EVP_MAX_MD_SIZE];
+	uint8_t hash256[EVP_MAX_MD_SIZE];
+	unsigned int uLen1 = 0;
+	unsigned int uLen256 = 0;
+	EVP_DigestFinal_ex(pCtx1, hash1, &uLen1);
+	EVP_DigestFinal_ex(pCtx256, hash256, &uLen256);
+	EVP_MD_CTX_free(pCtx1);
+	EVP_MD_CTX_free(pCtx256);
+	strSHA1.append((const char*)hash1, uLen1);
+	strSHA256.append((const char*)hash256, uLen256);
 	return (!strSHA1.empty() && !strSHA256.empty());
 }
 

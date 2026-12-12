@@ -229,11 +229,16 @@ final class TVTCPReceiver: ObservableObject {
             let output = try FileHandle(forWritingTo: file)
             do {
                 var remaining = header.size
-                let deadline = Date().addingTimeInterval(30 * 60)
+                // Scale the deadline with size: at the ~1.8 MB/s seen on
+                // large SideTVstore uploads a 2.4 GB IPA needs ~22 minutes,
+                // and slower links must not hit a fixed 30-minute wall.
+                // Assume a floor of 512 KiB/s, cap at 6 hours.
+                let budget = min(6 * 3600.0, max(30 * 60.0, Double(header.size) / 524_288.0))
+                let deadline = Date().addingTimeInterval(budget)
                 while remaining > 0 {
                     try Task.checkCancellation()
                     guard Date() < deadline else { throw TVTransferFailure("The transfer exceeded its time limit.") }
-                    let chunk = try await readChunk(maximum: Int(min(remaining, 64 * 1024)), from: connection,
+                    let chunk = try await readChunk(maximum: Int(min(remaining, 256 * 1024)), from: connection,
                         timeout: min(30, deadline.timeIntervalSinceNow))
                     try output.write(contentsOf: chunk)
                     remaining -= Int64(chunk.count)
