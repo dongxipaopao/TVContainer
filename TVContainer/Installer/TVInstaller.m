@@ -44,7 +44,7 @@ static NSDictionary *TVConsumePreparedArchive(NSURL *archive) {
     NSDictionary *prepared = nil;
     @synchronized (TVInstaller.class) {
         if ([TVPreparedArchive[@"key"] isEqualToString:TVArchiveKey(archive)] &&
-            [NSFileManager.defaultManager fileExistsAtPath:TVPreparedArchive[@"app"].path]) {
+            [NSFileManager.defaultManager fileExistsAtPath:((NSURL *)TVPreparedArchive[@"app"]).path]) {
             prepared = TVPreparedArchive;
             TVPreparedArchive = nil;
         }
@@ -137,7 +137,7 @@ static NSArray<NSDictionary *> *TVExistingGuests(NSURL *applicationsURL, NSStrin
         NSDictionary *cached = nil;
         @synchronized (TVInstaller.class) {
             if ([TVPreparedArchive[@"key"] isEqualToString:TVArchiveKey(archive)] &&
-                [fm fileExistsAtPath:TVPreparedArchive[@"app"].path])
+                [fm fileExistsAtPath:((NSURL *)TVPreparedArchive[@"app"]).path])
                 cached = TVPreparedArchive;
         }
         if (cached) {
