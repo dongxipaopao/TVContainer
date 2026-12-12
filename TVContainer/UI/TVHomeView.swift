@@ -17,7 +17,7 @@ struct TVHomeView: View {
         .overlay {
             if let name = library.launchingName {
                 ZStack {
-                    Color.black.opacity(0.72).ignoresSafeArea()
+                    Color.black.ignoresSafeArea()
                     VStack(spacing: 28) {
                         ProgressView().controlSize(.large)
                         Text(name).font(.title2.bold())
@@ -26,7 +26,7 @@ struct TVHomeView: View {
                 .transition(.opacity)
             }
         }
-        .animation(.easeOut(duration: 0.2), value: library.launchingName)
+        .animation(nil, value: library.launchingName)
         .alert("TVContainer", isPresented: Binding(get: { library.error != nil }, set: { if !$0 { library.error = nil } })) {
             Button("确定") { library.error = nil }
         } message: { Text(library.error ?? "") }

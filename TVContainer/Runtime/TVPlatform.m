@@ -3,8 +3,59 @@
 #import "../../LiveContainer/UIKitPrivate.h"
 #import "../../LiveContainer/utils.h"
 #include <signal.h>
+#include <unistd.h>
+#include <errno.h>
+#include <string.h>
+#include <stdlib.h>
+extern char **environ;
+
+// First choice for a relaunch: execve our own executable in place. The
+// selection is already queued in defaults, so the fresh image's
+// LCBootstrap reads it and takes over as the target guest (or the
+// library) exactly like a cold start -- but the process never dies, so
+// FrontBoard never drops to the tvOS home screen in between, which is
+// the flash the kill-and-relaunch path below cannot avoid. The app
+// sandbox may deny process-exec; then execve simply returns and the
+// caller falls through to the proven LaunchServices dual channel.
+// Environment is restored to the host container first (a guest process
+// runs with HOME/TMPDIR rewritten to its data container), and put back
+// if execve fails so the still-running guest is left untouched.
+static void TVTryExecRelaunch(void) {
+    NSString *executable = NSUserDefaults.lcMainBundle.executablePath;
+    if (!executable.length) return;
+    const char *hostHome = getenv("LC_HOST_HOME_PATH");
+    if (!hostHome || !hostHome[0]) hostHome = getenv("HOME");
+    if (!hostHome || !hostHome[0]) return;
+    static const char *keys[] = {"HOME", "CFFIXED_USER_HOME", "TMPDIR",
+                                 "LC_HOME_PATH", "LP_HOME_PATH", "LC_GLOBAL_TWEAKS_FOLDER"};
+    char *saved[sizeof(keys) / sizeof(keys[0])] = {0};
+    for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
+        const char *value = getenv(keys[i]);
+        saved[i] = value ? strdup(value) : NULL;
+    }
+    setenv("HOME", hostHome, 1);
+    setenv("CFFIXED_USER_HOME", hostHome, 1);
+    unsetenv("TMPDIR");
+    unsetenv("LC_HOME_PATH");
+    unsetenv("LP_HOME_PATH");
+    unsetenv("LC_GLOBAL_TWEAKS_FOLDER");
+    [NSUserDefaults.lcUserDefaults synchronize];
+    char *const argv[] = {(char *)executable.fileSystemRepresentation, NULL};
+    execve(executable.fileSystemRepresentation, argv, environ);
+    int execErrno = errno;
+    for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
+        if (saved[i]) { setenv(keys[i], saved[i], 1); free(saved[i]); }
+        else unsetenv(keys[i]);
+    }
+    // Record why exec was refused (expected: sandbox EPERM) so a device
+    // log can tell whether the no-flash path is even available here.
+    [NSUserDefaults.lcUserDefaults setInteger:execErrno forKey:@"tvExecRelaunchErrno"];
+    [NSUserDefaults.lcUserDefaults synchronize];
+}
 
 BOOL TVRelaunch(void (^completion)(NSError *)) {
+    // No-flash path first; returns only when exec is refused.
+    TVTryExecRelaunch();
     Class workspaceClass = NSClassFromString(@"LSApplicationWorkspace");
     if (![workspaceClass respondsToSelector:@selector(defaultWorkspace)]) return NO;
     LSApplicationWorkspace *workspace = [workspaceClass defaultWorkspace];

@@ -12,12 +12,14 @@
 // the trigger (hold 2s by default, single press, or both) are customizable
 // in TVContainer Settings → Popup Menu and read from the shared defaults
 // when a guest window appears. UIKit routes normal presses to the guest.
-@interface TVRemoteReturn : NSObject
+@interface TVRemoteReturn : NSObject <UIGestureRecognizerDelegate>
 + (instancetype)shared;
 - (void)toggleDock:(UIGestureRecognizer *)gesture;
+- (void)menuPressed:(UIGestureRecognizer *)gesture;
 @end
 
 @interface TVRemoteReturn ()
+- (void)returnToLibraryDirectly;
 @property (nonatomic, weak) UIViewController *activeDock;
 @property (nonatomic) NSTimeInterval lastLongPressEndedAt;
 @end
@@ -545,7 +547,7 @@ static void TVShowTransitionOverlay(NSString *name) {
     }
     if (!window) return;
     UIView *overlay = [[UIView alloc] initWithFrame:window.bounds];
-    overlay.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.82];
+    overlay.backgroundColor = UIColor.blackColor;
     overlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     UIActivityIndicatorView *spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleLarge];
     spinner.center = CGPointMake(CGRectGetMidX(overlay.bounds), CGRectGetMidY(overlay.bounds) - 40);
@@ -572,6 +574,38 @@ static void TVShowTransitionOverlay(NSString *name) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{ instance = [TVRemoteReturn new]; });
     return instance;
+}
+// Whether the guest still has somewhere of its own to go back to: a
+// presented controller (modal, player), a navigation stack deeper than
+// its root (UIKit or SwiftUI NavigationStack, which is backed by a
+// child UINavigationController), anywhere in the visible hierarchy.
+// While that is true a Menu press belongs to the guest (exit playback,
+// pop, dismiss); only at the guest's root does Menu mean "back to
+// TVContainer" instead of the system default of dropping straight to
+// the tvOS home screen. Our own dock is excluded: it handles Menu
+// itself by closing.
+static BOOL TVGuestHasInternalBack(UIViewController *controller, UIViewController *dock) {
+    if (!controller || controller == dock) return NO;
+    if (controller.presentedViewController &&
+        controller.presentedViewController != dock) return YES;
+    if ([controller isKindOfClass:UINavigationController.class] &&
+        ((UINavigationController *)controller).viewControllers.count > 1) return YES;
+    if ([NSStringFromClass(controller.class) containsString:@"AVPlayerViewController"]) return YES;
+    for (UIViewController *child in controller.childViewControllers) {
+        if (TVGuestHasInternalBack(child, dock)) return YES;
+    }
+    return NO;
+}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+       shouldReceivePress:(UIPress *)press {
+    if (press.type != UIPressTypeMenu) return NO;
+    if (self.activeDock) return NO;
+    UIWindow *window = (UIWindow *)gestureRecognizer.view;
+    return !TVGuestHasInternalBack(window.rootViewController, self.activeDock);
+}
+- (void)menuPressed:(UIGestureRecognizer *)gesture {
+    if (self.activeDock) return;
+    [self returnToLibraryDirectly];
 }
 - (void)returnToLibraryDirectly {
     TVShowTransitionOverlay(@"TVContainer");
@@ -669,7 +703,17 @@ static void addReturnGesture(UIWindow *window) {
     tap.allowedPressTypes = @[@(UIPressTypePlayPause)];
     tap.cancelsTouchesInView = ![trigger isEqualToString:@"longPress"];
     [window addGestureRecognizer:tap];
-    objc_setAssociatedObject(window, @selector(tv_makeKeyAndVisible), @[hold, tap],
+    // Menu at the guest root returns to the TVContainer library instead
+    // of exiting to the tvOS home screen; the delegate lets the press
+    // through untouched while the guest has internal navigation to
+    // unwind (playback, pushed screens, modals).
+    UITapGestureRecognizer *menu = [[UITapGestureRecognizer alloc]
+        initWithTarget:TVRemoteReturn.shared action:@selector(menuPressed:)];
+    menu.allowedPressTypes = @[@(UIPressTypeMenu)];
+    menu.cancelsTouchesInView = YES;
+    menu.delegate = TVRemoteReturn.shared;
+    [window addGestureRecognizer:menu];
+    objc_setAssociatedObject(window, @selector(tv_makeKeyAndVisible), @[hold, tap, menu],
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 @implementation UIWindow(TVContainerRemote)
