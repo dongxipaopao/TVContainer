@@ -1053,7 +1053,7 @@ struct TVSettingsView: View {
                         // Last relaunch diagnostic (exec/spawn errno): a
                         // screenshot of this line tells why switching
                         // still flashes the tvOS home screen.
-                        let diag = TVRelaunchDiagnostic()
+                        let diag = TVRelaunchDiagnostic() ?? ""
                         Text(diag.isEmpty ? "切换诊断：暂无记录" : "切换诊断：\(diag)")
                             .font(.caption).foregroundStyle(.secondary)
                     }
