@@ -10,23 +10,57 @@
 #include <dlfcn.h>
 extern char **environ;
 
+// Relaunch diagnostics, visible in Settings (About) so a screenshot
+// shows exactly why the no-flash exec path did or did not run on
+// device, instead of guessing from the home-screen flash. Written to
+// a file under the host storage root (readable from the container UI
+// regardless of which defaults domain the guest process had) and
+// mirrored into lcUserDefaults.
+static void TVWriteRelaunchDiag(NSString *line) {
+    NSDateFormatter *formatter = [NSDateFormatter new];
+    formatter.dateFormat = @"MM-dd HH:mm:ss";
+    NSString *stamped = [NSString stringWithFormat:@"%@ %@", [formatter stringFromDate:[NSDate date]], line];
+    NSURL *file = [TVStorageRoot() URLByAppendingPathComponent:@"relaunch-diag.txt"];
+    [[NSFileManager defaultManager] createDirectoryAtURL:TVStorageRoot()
+                             withIntermediateDirectories:YES attributes:nil error:nil];
+    [stamped writeToURL:file atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    [NSUserDefaults.lcUserDefaults setObject:stamped forKey:@"tvRelaunchDiag"];
+    [NSUserDefaults.lcUserDefaults synchronize];
+}
+
+NSString *TVRelaunchDiagnostic(void) {
+    NSURL *file = [TVStorageRoot() URLByAppendingPathComponent:@"relaunch-diag.txt"];
+    NSString *line = [NSString stringWithContentsOfURL:file encoding:NSUTF8StringEncoding error:nil];
+    if (!line.length) line = [NSUserDefaults.lcUserDefaults stringForKey:@"tvRelaunchDiag"];
+    return line ?: @"";
+}
+
 // First choice for a relaunch: execve our own executable in place. The
 // selection is already queued in defaults, so the fresh image's
 // LCBootstrap reads it and takes over as the target guest (or the
 // library) exactly like a cold start -- but the process never dies, so
 // FrontBoard never drops to the tvOS home screen in between, which is
-// the flash the kill-and-relaunch path below cannot avoid. The app
-// sandbox may deny process-exec; then execve simply returns and the
-// caller falls through to the proven LaunchServices dual channel.
-// Environment is restored to the host container first (a guest process
-// runs with HOME/TMPDIR rewritten to its data container), and put back
-// if execve fails so the still-running guest is left untouched.
-static void TVTryExecRelaunch(void) {
+// the flash the kill-and-relaunch path below cannot avoid. 1.0.27
+// device evidence: switching and returning to the library still
+// flashed the home screen, so execve either was refused by the app
+// sandbox (process-exec is denied to third-party apps on iOS/tvOS;
+// fork/posix_spawn of a new process is denied the same way, and
+// FrontBoard/RunningBoard private launch APIs need entitlements a
+// sideloaded app cannot hold) or the fresh image died before UIKit
+// registered a scene. 1.0.28 therefore (a) retries with a cleaned
+// environment (no DYLD_*/guest LC_*/LP_* variables leaking into the
+// fresh image, which could make dyld or LCBootstrap abort it), (b)
+// tries posix_spawn with POSIX_SPAWN_SETEXEC as a second in-place
+// exec spelling, and (c) records both errnos where Settings can show
+// them. Environment is restored to the host container first (a guest
+// process runs with HOME/TMPDIR rewritten to its data container), and
+// put back if exec fails so the still-running guest is untouched.
+static NSString *TVTryExecRelaunch(void) {
     NSString *executable = NSUserDefaults.lcMainBundle.executablePath;
-    if (!executable.length) return;
+    if (!executable.length) return @"exec: no executable path";
     const char *hostHome = getenv("LC_HOST_HOME_PATH");
     if (!hostHome || !hostHome[0]) hostHome = getenv("HOME");
-    if (!hostHome || !hostHome[0]) return;
+    if (!hostHome || !hostHome[0]) return @"exec: no host home";
     static const char *keys[] = {"HOME", "CFFIXED_USER_HOME", "TMPDIR",
                                  "LC_HOME_PATH", "LP_HOME_PATH", "LC_GLOBAL_TWEAKS_FOLDER"};
     char *saved[sizeof(keys) / sizeof(keys[0])] = {0};
@@ -41,27 +75,66 @@ static void TVTryExecRelaunch(void) {
     unsetenv("LP_HOME_PATH");
     unsetenv("LC_GLOBAL_TWEAKS_FOLDER");
     [NSUserDefaults.lcUserDefaults synchronize];
+    // Cleaned envp for the fresh image: drop dyld injection and guest
+    // container variables; keep the rest (incl. LC_HOST_HOME_PATH).
+    size_t envCount = 0;
+    for (char **e = environ; *e; e++) envCount++;
+    char **cleanEnv = calloc(envCount + 1, sizeof(char *));
+    size_t cleanCount = 0;
+    for (char **e = environ; *e; e++) {
+        if (!strncmp(*e, "DYLD_", 5) || !strncmp(*e, "LP_", 3)) continue;
+        if (!strncmp(*e, "LC_", 3) && strncmp(*e, "LC_HOST_HOME_PATH=", 18)) continue;
+        cleanEnv[cleanCount++] = *e;
+    }
     char *const argv[] = {(char *)executable.fileSystemRepresentation, NULL};
     // execve is marked unavailable in the tvOS SDK headers; resolve it
     // at runtime. If the symbol or the sandbox refuses, we fall through.
     typedef int (*TVExecveFn)(const char *, char *const *, char *const *);
     TVExecveFn execFn = (TVExecveFn)dlsym(RTLD_DEFAULT, "execve");
-    if (execFn) execFn(executable.fileSystemRepresentation, argv, environ);
+    if (execFn) execFn(executable.fileSystemRepresentation, argv, cleanEnv);
     else errno = ENOSYS;
     int execErrno = errno;
+    // Second spelling of in-place exec: posix_spawn + SETEXEC replaces
+    // this process image without a fork. Same sandbox gate in theory,
+    // but cheap to try and its errno is diagnostic either way.
+    int spawnErrno = ENOSYS;
+    typedef int (*TVSpawnFn)(pid_t *, const char *, const void *, void *,
+                             char *const *, char *const *);
+    typedef int (*TVSpawnAttrFn)(void **);
+    typedef int (*TVSpawnAttrFlagsFn)(void *, short);
+    TVSpawnFn spawnFn = (TVSpawnFn)dlsym(RTLD_DEFAULT, "posix_spawn");
+    TVSpawnAttrFn attrInit = (TVSpawnAttrFn)dlsym(RTLD_DEFAULT, "posix_spawnattr_init");
+    TVSpawnAttrFlagsFn attrSetFlags =
+        (TVSpawnAttrFlagsFn)dlsym(RTLD_DEFAULT, "posix_spawnattr_setflags");
+    TVSpawnAttrFn attrDestroy = (TVSpawnAttrFn)dlsym(RTLD_DEFAULT, "posix_spawnattr_destroy");
+    if (spawnFn && attrInit && attrSetFlags) {
+        void *attr = NULL;
+        if (attrInit(&attr) == 0) {
+            attrSetFlags(attr, 0x0400 /* POSIX_SPAWN_SETEXEC */);
+            pid_t pid = 0;
+            int rc = spawnFn(&pid, executable.fileSystemRepresentation,
+                             NULL, attr, argv, cleanEnv);
+            spawnErrno = rc ? rc : 0;
+            if (attrDestroy) attrDestroy(&attr);
+        }
+    }
+    free(cleanEnv);
     for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
         if (saved[i]) { setenv(keys[i], saved[i], 1); free(saved[i]); }
         else unsetenv(keys[i]);
     }
-    // Record why exec was refused (expected: sandbox EPERM) so a device
-    // log can tell whether the no-flash path is even available here.
     [NSUserDefaults.lcUserDefaults setInteger:execErrno forKey:@"tvExecRelaunchErrno"];
-    [NSUserDefaults.lcUserDefaults synchronize];
+    NSString *diag = [NSString stringWithFormat:
+        @"exec errno=%d (%s), spawn-setexec errno=%d (%s)",
+        execErrno, strerror(execErrno), spawnErrno, strerror(spawnErrno)];
+    TVWriteRelaunchDiag(diag);
+    return diag;
 }
 
 BOOL TVRelaunch(void (^completion)(NSError *)) {
     // No-flash path first; returns only when exec is refused.
-    TVTryExecRelaunch();
+    NSString *execDiag = TVTryExecRelaunch();
+    TVWriteRelaunchDiag([NSString stringWithFormat:@"%@ -> LaunchServices relaunch", execDiag]);
     Class workspaceClass = NSClassFromString(@"LSApplicationWorkspace");
     if (![workspaceClass respondsToSelector:@selector(defaultWorkspace)]) return NO;
     LSApplicationWorkspace *workspace = [workspaceClass defaultWorkspace];
