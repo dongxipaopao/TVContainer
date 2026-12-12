@@ -132,9 +132,25 @@ static NSString *TVTryExecRelaunch(void) {
 }
 
 BOOL TVRelaunch(void (^completion)(NSError *)) {
-    // No-flash path first; returns only when exec is refused.
-    NSString *execDiag = TVTryExecRelaunch();
-    TVWriteRelaunchDiag([NSString stringWithFormat:@"%@ -> LaunchServices relaunch", execDiag]);
+    // 1.0.29 timing pass. Device evidence from 1.0.28: exec and
+    // spawn-setexec both fail with errno=1 (EPERM) -- the sandbox
+    // forbids in-place exec, so every switch/return pays the
+    // kill-and-relaunch home-screen flash. What can still shrink is
+    // (a) the work done before the relaunch requests reach
+    // LaunchServices and (b) the chance a request batch is consumed
+    // without a fresh process starting (which is what leaves the user
+    // sitting on the tvOS home screen). So: once EPERM is on record,
+    // skip the exec/spawn attempts entirely; fire the requests before
+    // writing the diagnostic file; and if no request completes
+    // promptly, re-fire fresh batches while this process is still
+    // alive instead of giving up after one batch. The selection stays
+    // queued in defaults throughout, so whichever batch lands, the
+    // fresh process enters the chosen guest (or the library for
+    // selected=ui) directly -- never the home screen as a destination.
+    BOOL execRefused = [NSUserDefaults.lcUserDefaults integerForKey:@"tvExecRelaunchErrno"] == EPERM;
+    NSString *execDiag = execRefused
+        ? @"exec errno=1 (Operation not permitted, cached), spawn-setexec skipped"
+        : TVTryExecRelaunch();
     Class workspaceClass = NSClassFromString(@"LSApplicationWorkspace");
     if (![workspaceClass respondsToSelector:@selector(defaultWorkspace)]) return NO;
     LSApplicationWorkspace *workspace = [workspaceClass defaultWorkspace];
@@ -186,42 +202,71 @@ BOOL TVRelaunch(void (^completion)(NSError *)) {
     // This is the payload-URL idea from 1.0.20 in the form tvOS
     // accepts: a plain URL open, not a frontBoardOptions dictionary.
     [NSUserDefaults.lcUserDefaults synchronize];
-    if ([workspace respondsToSelector:@selector(openURL:)]) {
-        NSURL *relaunchURL = [NSURL URLWithString:@"tvcontainer://livecontainer-relaunch"];
-        [workspace openURL:relaunchURL];
-        [workspace openURL:relaunchURL];
-    }
     const NSUInteger requestCount = 5;
     __block NSUInteger failures = 0;
+    __block NSUInteger batches = 0;
     __block BOOL finished = NO;
     void (^fail)(NSError *) = ^(NSError *error) {
         if (finished) return;
         finished = YES;
         dispatch_async(dispatch_get_main_queue(), ^{
             // Never surface the raw OSStatus error; tell the user what to
-            // do instead, keeping the code for diagnosis.
+            // do instead, keeping the code for diagnosis. The selection
+            // is deliberately left queued: reopening TVContainer then
+            // enters the chosen guest / library directly.
             NSString *message = error
                 ? [NSString stringWithFormat:@"启动失败：tvOS 拒绝了重启请求（错误 %ld）。所选应用已保持排队，关闭并重新打开 TVContainer 即可进入。", (long)error.code]
                 : @"启动失败：tvOS 没有响应重启请求。所选应用已保持排队，关闭并重新打开 TVContainer 即可进入。";
             completion([NSError errorWithDomain:@"TVContainer" code:1 userInfo:@{NSLocalizedDescriptionKey: message}]);
         });
     };
-    for (NSUInteger i = 0; i < requestCount; i++) {
-        _LSOpenConfiguration *configuration = [NSClassFromString(@"_LSOpenConfiguration") new];
-        void (^handler)(BOOL, NSError *) = ^(BOOL success, NSError *error) {
-            if (finished) return;
-            if (!success) {
-                if (++failures >= requestCount) fail(error);
-                return;
-            }
-            // First completed request: die now, while the other requests
-            // fired up front are still pending with LaunchServices.
-            finished = YES;
-            kill(getpid(), SIGKILL);
-        };
-        if (configurationAPI) [workspace openApplicationWithBundleIdentifier:bundleID configuration:configuration completionHandler:handler];
-        else [workspace openApplicationWithBundleIdentifier:bundleID usingConfiguration:configuration completionHandler:handler];
-    }
+    __block void (^fireBatch)(void);
+    fireBatch = ^{
+        if (finished) return;
+        batches++;
+        failures = 0;
+        if ([workspace respondsToSelector:@selector(openURL:)]) {
+            NSURL *relaunchURL = [NSURL URLWithString:@"tvcontainer://livecontainer-relaunch"];
+            [workspace openURL:relaunchURL];
+            [workspace openURL:relaunchURL];
+        }
+        for (NSUInteger i = 0; i < requestCount; i++) {
+            _LSOpenConfiguration *configuration = [NSClassFromString(@"_LSOpenConfiguration") new];
+            void (^handler)(BOOL, NSError *) = ^(BOOL success, NSError *error) {
+                if (finished) return;
+                if (!success) {
+                    // A whole batch rejected: re-fire a fresh batch
+                    // (up to three) rather than failing the switch --
+                    // landing on the home screen is the outcome to avoid.
+                    if (++failures >= requestCount) {
+                        if (batches < 3) fireBatch();
+                        else fail(error);
+                    }
+                    return;
+                }
+                // First completed request: die now, while the other
+                // requests fired up front are still pending with
+                // LaunchServices, so a fresh process starts at once.
+                finished = YES;
+                kill(getpid(), SIGKILL);
+            };
+            if (configurationAPI) [workspace openApplicationWithBundleIdentifier:bundleID configuration:configuration completionHandler:handler];
+            else [workspace openApplicationWithBundleIdentifier:bundleID usingConfiguration:configuration completionHandler:handler];
+        }
+    };
+    fireBatch();
+    // Diagnostic after the requests are already with LaunchServices;
+    // the file write must not delay them.
+    TVWriteRelaunchDiag([NSString stringWithFormat:@"%@ -> LaunchServices relaunch", execDiag]);
+    // Watchdog re-fires: if LaunchServices consumed the batch without
+    // answering (the 1.0.24 stay-on-home failure), renew the pending
+    // requests while this process is still alive to send them.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (!finished && batches < 3) fireBatch();
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (!finished && batches < 3) fireBatch();
+    });
     // If LaunchServices never answers, surface an error instead of leaving
     // the launcher waiting forever; the selection stays queued either way.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{

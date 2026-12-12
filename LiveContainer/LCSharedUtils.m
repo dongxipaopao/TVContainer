@@ -145,8 +145,11 @@ NSString* FBSOpenApplicationOptionKeyPayloadURL = @"__PayloadURL";
 #if TARGET_OS_TV
     return TVRelaunch(^(NSError *error) {
         if (error) {
-            [lcUserDefaults removeObjectForKey:@"selected"];
-            [lcUserDefaults removeObjectForKey:@"selectedContainer"];
+            // Keep the queued selection (guest folder or @"ui" for the
+            // library): if this relaunch never lands, the next manual
+            // open of TVContainer must still enter the chosen guest /
+            // app list directly, not drop the user on the tvOS home
+            // screen with the switch forgotten.
             [lcUserDefaults setObject:error.localizedDescription forKey:@"error"];
         }
     });

@@ -39,7 +39,12 @@ final class TVLibrary: ObservableObject {
     private var activeDownloadID: UUID?
 
     init() {
-        reload()
+        // Deliberately no reload() here: returning from a guest
+        // relaunches this process while the tvOS home screen is
+        // showing, and scanning the guest folder + loading every icon
+        // + publishing TopShelf before the first frame stretches that
+        // flash. TVHomeView triggers reload() in onAppear, after the
+        // (dark) first frame is already on screen.
         if let notice = UserDefaults.standard.string(forKey: "tvLaunchNotice") {
             // Light notice only (status line), never a blocking alert:
             // bootstrap already cleared the stale selection.
@@ -156,6 +161,7 @@ final class TVLibrary: ObservableObject {
         }
     }
     func launchFromTopShelf(_ folder: String) {
+        if apps.isEmpty { reload() }
         guard !busy else {
             error = "请等当前操作完成后再选择应用。"
             return

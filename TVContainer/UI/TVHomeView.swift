@@ -351,6 +351,13 @@ struct TVAppsView: View {
         .animation(.easeInOut(duration: 0.25), value: openFolderID)
         .onAppear {
             isVisible = true
+            // First frame first: the guest scan/icon load runs after
+            // this dark frame is on screen, shortening the tvOS home
+            // flash when returning from a guest (see TVLibrary.init).
+            // onChange(of: library.apps) reconciles layout + focus.
+            if library.apps.isEmpty {
+                DispatchQueue.main.async { library.reload() }
+            }
             layout.reconcile(apps: library.apps)
             // Land focus on a tile deterministically. defaultFocus lost
             // the race with the TabView's tab bar on device, leaving
