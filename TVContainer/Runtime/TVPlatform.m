@@ -7,6 +7,7 @@
 #include <errno.h>
 #include <string.h>
 #include <stdlib.h>
+#include <dlfcn.h>
 extern char **environ;
 
 // First choice for a relaunch: execve our own executable in place. The
@@ -41,7 +42,12 @@ static void TVTryExecRelaunch(void) {
     unsetenv("LC_GLOBAL_TWEAKS_FOLDER");
     [NSUserDefaults.lcUserDefaults synchronize];
     char *const argv[] = {(char *)executable.fileSystemRepresentation, NULL};
-    execve(executable.fileSystemRepresentation, argv, environ);
+    // execve is marked unavailable in the tvOS SDK headers; resolve it
+    // at runtime. If the symbol or the sandbox refuses, we fall through.
+    typedef int (*TVExecveFn)(const char *, char *const *, char *const *);
+    TVExecveFn execFn = (TVExecveFn)dlsym(RTLD_DEFAULT, "execve");
+    if (execFn) execFn(executable.fileSystemRepresentation, argv, environ);
+    else errno = ENOSYS;
     int execErrno = errno;
     for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
         if (saved[i]) { setenv(keys[i], saved[i], 1); free(saved[i]); }
